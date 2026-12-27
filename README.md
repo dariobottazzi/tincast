@@ -201,3 +201,7 @@ mypy tincast
 ```
 
 Docstrings follow the NumPy style. The figures of the "g catalogue" are regenerated with `python docs/make_g_figures.py`.
+
+## License
+
+MIT, see [LICENSE](LICENSE).
