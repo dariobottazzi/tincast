@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "tincast"
+version = "0.2.0"
+description = "Timed Influence Nets with CAST logic: time-varying influence, persistence, exact belief revision"
+requires-python = ">=3.9"
+dependencies = ["numpy>=1.22"]
+
+[project.optional-dependencies]
+yaml = ["pyyaml"]
+plot = ["matplotlib"]
+dev = ["pytest", "ruff", "mypy", "pyyaml", "matplotlib"]
+
+[project.scripts]
+tincast = "tincast.cli:main"
+
+[tool.setuptools]
+packages = ["tincast"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests", "tincast"]
+addopts = "--doctest-modules -q"
+
+[tool.ruff]
+line-length = 110
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "D"]
+ignore = ["D105", "D107", "D203", "D213", "UP006", "UP007", "UP035", "UP045"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["D"]
+"tincast/__main__.py" = ["D"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "numpy"
+
+[tool.mypy]
+strict = false
+ignore_missing_imports = true

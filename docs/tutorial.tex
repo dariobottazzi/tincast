@@ -1,0 +1,2074 @@
+\documentclass[11pt]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage[margin=2.6cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{caption}
+\usepackage{float}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+
+\graphicspath{{figures/}}
+\captionsetup{font=small,labelfont=bf}
+\setlist{itemsep=2pt,topsep=4pt}
+
+% ---------------------------------------------------------------- macros
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\Prob}{\mathbb{P}}
+\newcommand{\PI}{\mathrm{PI}}
+\newcommand{\NI}{\mathrm{NI}}
+\newcommand{\AI}{\mathrm{AI}}
+\newenvironment{callout}[1]
+  {\par\medskip\noindent\begin{minipage}{\dimexpr\linewidth\relax}\hrule\smallskip\noindent\textbf{#1.}\ }
+  {\smallskip\hrule\end{minipage}\par\medskip}
+
+% ---------------------------------------------------------------- listings
+\lstdefinestyle{pycode}{
+  language=Python, basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true,
+  keywordstyle=\color{blue!60!black}\bfseries, commentstyle=\color{green!40!black}\itshape,
+  stringstyle=\color{red!50!black}, showstringspaces=false, breaklines=true, breakatwhitespace=false,
+  frame=single, rulecolor=\color{black!30}, backgroundcolor=\color{black!3}, xleftmargin=0pt, aboveskip=6pt, belowskip=2pt}
+\lstdefinestyle{pyout}{
+  basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true, breaklines=true,
+  frame=leftline, rulecolor=\color{blue!40}, xleftmargin=4pt, aboveskip=0pt, belowskip=8pt}
+\lstdefinestyle{shell}{
+  basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true, breaklines=true,
+  frame=single, rulecolor=\color{black!30}, backgroundcolor=\color{black!3}, aboveskip=6pt, belowskip=2pt}
+\lstdefinestyle{plain}{
+  basicstyle=\ttfamily\footnotesize, columns=fullflexible, keepspaces=true, breaklines=true,
+  frame=single, rulecolor=\color{black!30}, aboveskip=6pt, belowskip=6pt}
+
+\title{\textbf{Timed Influence Nets with CAST Logic}\\[2pt]
+\large Theory, approach, and a hands-on tutorial for the \code{tincast} library}
+\author{}
+\date{December 2026}
+
+\begin{document}
+\sloppy
+\maketitle
+\begin{abstract}
+\noindent
+This document has two parts. \textbf{Part~I} explains the modelling approach: Influence Nets and the CAusal
+STrength (CAST) logic, Timed Influence Nets (TINs) that add delays and scheduled actions, and the two extensions
+implemented by the \code{tincast} library, namely time-varying influence and state persistence. It also explains
+how evidence is handled by unrolling the net in time and doing exact inference, and it points to the relevant
+papers. \textbf{Part~II} is a detailed, runnable tutorial for the library: every code listing was executed against
+the library and every printed result shown here is real output. A running example (an IT incident model) is used
+throughout.
+
+\medskip
+\noindent\textbf{Status of this document.} The theory part distinguishes carefully between what the literature
+reports and what is a modelling choice of \code{tincast}. Several primary papers could not be read in full; where
+that matters it is stated in the text and in Section~\ref{sec:refs}. The CAST parameters are elicitation devices, not
+probabilities (Section~\ref{sec:caveats}); results should be treated accordingly and reviewed before being shared
+outside your team.
+\end{abstract}
+
+\tableofcontents
+\clearpage
+
+% =====================================================================
+\part{Theory and approach}
+% =====================================================================
+
+\section{Introduction}
+
+Planners often need to reason about \emph{what could happen, and when}, under a proposed course of action. A
+service operator asks how a traffic spike and a failover switch interact. A mission planner asks when a set of
+actions is likely to produce a desired effect. The relevant quantities are uncertain, expert knowledge is
+qualitative, and \emph{timing matters}: an action only affects an outcome after some delay, and may stop
+affecting it later.
+
+Bayesian networks are the standard tool for probabilistic cause--effect reasoning, but they have two practical
+drawbacks for this setting. First, a node with $n$ parents needs a conditional probability table with $2^n$
+entries, which experts rarely can or will provide. Second, plain Bayesian networks have no notion of time. The
+family of models in this tutorial addresses both:
+
+\begin{itemize}
+  \item \textbf{CAST logic} replaces the probability table by a baseline probability per node and two signed
+        ``causal strengths'' per arc (Section~\ref{sec:cast}).
+  \item \textbf{Timed Influence Nets} add integer delays on arcs and scheduled external actions, so the
+        probability of each event becomes a function of time (Section~\ref{sec:tin}).
+  \item \textbf{Dynamic extensions} let influences vary over time and let nodes keep their state
+        (Section~\ref{sec:tincast}).
+  \item \textbf{Evidence} can be added by unrolling the net into a time-sliced Bayesian network and running exact
+        inference (Section~\ref{sec:evidence-theory}).
+\end{itemize}
+
+The \code{tincast} library implements all of this in Python with a small, object-oriented API. Part~II shows how to use
+it step by step.
+
+\begin{callout}{Conventions}
+Time is discrete: $t=0,1,\dots,T$. ``True'' means the event occurs (or holds) at that step. We write $b$ for a
+baseline probability, $h$ and $g$ for the two strengths of an arc, and $d$ for a delay. Code identifiers appear
+in \code{typewriter}. Statements are tagged \emph{[literature]} when they are reported by the cited papers and
+\emph{[tincast]} when they are modelling choices of the library.
+\end{callout}
+
+% =====================================================================
+\section{Influence Nets and CAST logic}\label{sec:cast}
+% =====================================================================
+
+\subsection{Motivation}
+
+CAST logic was developed at George Mason University as an intuitive, approximate language for eliciting the many
+conditional probabilities of a Bayesian network from a small set of user-defined parameters: a pair of values per
+dependency between two random variables, plus a baseline per node \cite{HaiderZaidi04}. The resulting models are
+called \emph{influence nets} \cite{Rosen96}. The idea is to keep the Bayesian network as the underlying
+reasoning machinery while letting modellers talk in terms of ``this action strongly promotes that effect''
+rather than in terms of full probability tables. \emph{[literature]}
+
+\subsection{Parameters}
+
+An influence net is a directed acyclic graph of binary random variables (events). It has:
+\begin{itemize}
+  \item a \textbf{baseline} $b\in[0,1]$ per node. For a node without parents it is the prior. For a node with
+        parents it is the probability the event would have if isolated from the modelled influences; it is
+        \emph{not} the node's marginal probability once parents are present \cite{GeNIe};
+  \item two \textbf{causal strengths} $h,g\in[-1,1]$ per arc. The value $h$ applies when the parent is true and
+        $g$ when it is false. A strength of $0$ means no influence.
+\end{itemize}
+
+\subsection{One parent}
+
+A causal strength $C$ moves the child's probability \emph{a fraction $|C|$ of the remaining distance toward the
+extreme}: toward $1$ if $C>0$, toward $0$ if $C<0$ \cite{GeNIe}. With current probability $p$,
+\begin{equation}
+  p' = \begin{cases} p + (1-p)\,C & C \ge 0,\\ p\,(1+C) & C<0. \end{cases}
+  \label{eq:single}
+\end{equation}
+For instance, a baseline $0.8$ and a strength $+0.9$ give $0.8+0.2\cdot 0.9=0.98$, and a baseline $0.5$ with
+strength $-0.4$ gives $0.5-0.5\cdot0.4=0.3$. Figure~\ref{fig:single} shows the response for three baselines.
+Because the shift is proportional to the distance, probabilities never leave $[0,1]$ and strengths $\pm1$ drive
+the child to exactly $1$ or $0$.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.62\linewidth]{fig_cast_single.png}
+  \caption{CAST response with a single influencing parent. Dots mark $C=0$, where the child stays at its
+  baseline.}
+  \label{fig:single}
+\end{figure}
+
+\subsection{Several parents: the aggregation rule}
+
+When several parents act on the same child, their strengths (each already selected as $h$ or $g$ according to
+that parent's state) are combined. The rule reported by Chang et al., Rosen and Smith, and Haider and Levis
+\cite{Rosen96,HaiderLevis08,GeNIe} proceeds in three steps. Let $C_i$ be the strengths for one combination of parent
+states.
+\begin{align}
+  \PI &= 1-\prod_{C_i>0}(1-C_i), &
+  \NI &= 1-\prod_{C_i<0}(1-|C_i|), \label{eq:pi-ni}\\
+  \AI &= \begin{cases}
+      \dfrac{\PI-\NI}{1-\NI} & \PI\ge \NI,\\[8pt]
+      -\dfrac{\NI-\PI}{1-\PI} & \NI>\PI,
+    \end{cases} \label{eq:ai}\\
+  \Prob(x\mid \mathbf{s}) &= \begin{cases}
+      b + (1-b)\,\AI & \AI\ge0,\\
+      b + b\,\AI & \AI<0.
+    \end{cases} \label{eq:cond}
+\end{align}
+The promoting influences are combined like a noisy-OR into $\PI$, the inhibiting ones into $\NI$, and the weaker
+side is netted against the stronger one. A worked example from the literature
+\cite{HaiderLevis08}: with $b=0.5$ and strengths $\{0.9,-0.4,-0.5\}$ we get $\PI=0.9$, $\NI=1-(0.6)(0.5)=0.7$,
+hence $\AI=0.2/0.3\approx0.667$ and $\Prob=0.5+0.5\cdot0.667\approx0.833$. Figure~\ref{fig:mixed} shows how
+promoting and inhibiting strengths trade off for $b=0.3$.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.66\linewidth]{fig_cast_mixed.png}
+  \caption{Child probability for one promoting and one inhibiting parent ($b=0.3$). Equal strengths cancel back to
+  the baseline (the $0.3$ contour is the diagonal).}
+  \label{fig:mixed}
+\end{figure}
+
+\paragraph{Properties.} The rule has the following properties, all checked by the library's test suite:
+a zero strength is neutral; the result does not depend on the order of the parents; it stays in $[0,1]$; it is at
+or above $b$ if all strengths are non-negative and at or below $b$ if all are non-positive; and equal promoting and
+inhibiting strengths cancel exactly.
+
+\subsection{From parent states to probabilities}
+
+Equations \eqref{eq:pi-ni}--\eqref{eq:cond} give a conditional probability for \emph{each} combination
+$\mathbf{s}=(s_1,\dots,s_n)$ of parent states, with $C_i=h_i$ if $s_i$ is true and $g_i$ otherwise. If the parents
+are probabilistic, the child's marginal probability is obtained by summing over all $2^n$ combinations, weighted by
+the probability of each combination (Jeffrey's rule):
+\begin{equation}
+  \Prob(x) = \sum_{\mathbf{s}} \Prob(x\mid\mathbf{s})\prod_{i=1}^{n}\Prob(\mathrm{pa}_i=s_i).
+  \label{eq:jeffrey}
+\end{equation}
+Using the product of the parent marginals assumes the parents are \emph{independent}. That is exact when no two
+parents share a stochastic ancestor, and an approximation otherwise (Section~\ref{sec:engines}).
+
+\subsection{What CAST is and is not}\label{sec:caveats}
+
+CAST strengths are elicitation parameters, not probabilities, and this matters when interpreting results.
+\begin{itemize}
+  \item The BayesFusion documentation, which implements a CAST gate in GeNIe/QGeNIe, notes that its authors
+        attempted to find a probabilistic interpretation of the gate and consider it challenging, with the meaning of
+        the parameters not obvious \cite{GeNIe}.
+  \item Zagorecki and Druzdzel note that CAST can combine positive and negative influences, but that it detaches
+        from a probabilistic interpretation of its parameters and cannot be exploited to speed up inference
+        \cite{Zagorecki06}. They and others propose alternatives for opposing influences, for example the
+        DeMorgan gate \cite{Druzdzel08}.
+  \item A critique in a DSTO technical note \cite{DSTO14} argues that the netting step in
+        \eqref{eq:ai} is not justified under the laws of probability, that the baseline $b$ is effectively counted in
+        every parent-state term, and that the independence assumption fails for parents with common ancestors. It
+        proposes replacements for the first two points. This critique is the work of a single author and is not
+        necessarily the consensus view.
+\end{itemize}
+\textbf{Practical guidance.} Treat a CAST model as a structured way to express expert judgement. Prefer comparisons
+(course of action A against B, with and without an influence) over absolute numbers, run sensitivity analyses
+(Section~\ref{sec:sensitivity}), and do not report the outputs as calibrated probabilities without separate
+validation.
+
+% =====================================================================
+\section{Timed Influence Nets}\label{sec:tin}
+% =====================================================================
+
+\subsection{Definition}
+
+Timed Influence Nets extend the CAST-based influence nets with timing \cite{HaiderLevis04,HaiderZaidi04}; they
+have been used experimentally in effects-based operations to compare courses of action. In the formulation of
+Haider and Zaidi \cite{HaiderZaidi04} a TIN is a tuple
+\begin{equation}
+  \mathrm{TIN} = (V,E,C,B,D_E,D_V,A),
+\end{equation}
+where $V$ are binary nodes, $E$ directed edges, $C$ maps each edge to its strength pair $(h,g)$, $B$ gives baselines
+(priors for root nodes), $D_E$ and $D_V$ are integer delays on edges (communication) and nodes (processing), and $A$
+is the \emph{input scenario}: the course of action, a set of root nodes (the \emph{actions}) with probabilities and time
+intervals. Node delays can be folded into the incoming edges as $D(x,y)=D_E(x,y)+D_V(y)$, which is the form the
+\code{tincast} library uses: arcs carry a single delay. \emph{[literature]}
+
+\subsection{Semantics}
+
+The intended behaviour is easiest to see on the running example of Part~II, shown in Figure~\ref{fig:network}.
+\begin{itemize}
+  \item \textbf{Actions} are root nodes that are switched on and off by the plan; they are treated as instantaneous
+        \cite{HaiderZaidi04}.
+  \item \textbf{Delays.} A change in a parent reaches the child $d$ steps later. Between the change and its arrival
+        the child still reflects the parent's earlier state.
+  \item \textbf{No memory by default.} A non-root node depends only on the (delayed) states of its parents. When an
+        action ends, its effect disappears after the delay. Memory can be introduced with a self-loop
+        \cite{HaiderZaidi04} or with persistence (Section~\ref{sec:persistence-theory}).
+  \item \textbf{Cycles} are allowed provided every cycle has positive total delay \cite{Zaidi09}.
+\end{itemize}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.95\linewidth]{fig_network.png}
+  \caption{The running example of Part~II. Orange boxes are scheduled actions, blue boxes are events with their
+  baselines; arcs show the strength $h$ (applied when the parent is true) and the delay $d$.}
+  \label{fig:network}
+\end{figure}
+
+\subsection{Evidence by unrolling in time}\label{sec:evidence-theory}
+
+A TIN propagates the effect of a plan forward. To \emph{revise} beliefs when an observation arrives during execution
+(``we saw an escalation at $t=8$; what does that say about the earlier outage?'') the net must support evidence. The
+literature offers two routes. Haider and Levis proposed an approximate belief-revision technique that propagates
+evidence backward through the TIN \cite{HaiderLevis04}. Haider and Zaidi, and later Haider, convert the TIN
+(or its dynamic version) into a \emph{time-sliced Bayesian network}, to which standard belief-updating methods
+apply \cite{HaiderZaidi04,Haider09}. \emph{[literature; I could read only abstract-level descriptions of the first
+and second]}.
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.95\linewidth]{fig_unrolled.png}
+  \caption{Unrolling a TIN. Each node gets one copy per time step. An arc with delay $d=2$ links $A_{t-2}$ to $B_t$.
+  Persistence adds an arc $B_{t-1}\to B_t$. Slices that would need a parent before $t=0$ read an explicit
+  pre-history slice.}
+  \label{fig:unrolled}
+\end{figure}
+
+\code{tincast} follows the second route and computes \emph{exact} posteriors by variable elimination on the unrolled
+network (Figure~\ref{fig:unrolled}); the conditional tables are generated by the same CAST mechanism used for forward
+simulation, so the two cannot disagree on the model. It deliberately differs from the original transformation in a few
+documented ways (Section~\ref{sec:tincast}).
+
+% =====================================================================
+\section{What \texorpdfstring{\code{tincast}}{tincast} implements}\label{sec:tincast}
+% =====================================================================
+
+\subsection{Time-varying influence}
+
+In the Timed Influence Network extension of Zaidi, Levis and Papantoni-Kazakos \cite{Zaidi09}, the strength of an
+influence may depend on time, for instance decaying exponentially, $h(t)=h\,e^{-\lambda t}$; their worked example with
+$\lambda=0.2$ and $h=0.99$ gives $0.99$, $0.81$, $0.66$ at $t=0,1,2$. \emph{[literature]}
+
+In \code{tincast} every arc carries an \emph{influence profile} $\varphi$ that multiplies both strengths at the
+child's evaluation time $t$:
+\begin{equation}
+  h(t)=\varphi(t)\,h,\qquad g(t)=\varphi(t)\,g.
+\end{equation}
+Built-in profiles are the constant profile, exponential decay $e^{-\lambda\,\max(0,t-t_0)}$, saturating rise
+$1-e^{-\lambda\,\max(0,t-t_0)}$, piecewise-constant steps, and a wrapper for any user function. \emph{[tincast: which
+time is passed to $\varphi$, and the choice of start time $t_0$, are choices of the library, not taken from the
+paper.]} Because $\varphi$ multiplies $g$ as well as $h$, a fading profile also fades the effect of a parent being
+\emph{false}; see the callout in Section~\ref{sec:tv}.
+
+\subsection{Persistence}\label{sec:persistence-theory}
+
+Haider and Levis introduce Dynamic Influence Nets (DINs) that add persistence and time-varying influences to TINs
+\cite{HaiderLevis08}. I could only read the abstract, which does not give their parameterisation. \code{tincast}
+therefore uses its own definition: a node keeps its previous state with a probability that depends on that state, and
+is otherwise recomputed from its parents by CAST,
+\begin{align}
+  \Prob(x_t=1\mid x_{t-1}=1,\mathbf{s}) &= \rho_{\mathrm{on}} + (1-\rho_{\mathrm{on}})\,f(\mathbf{s}),\\
+  \Prob(x_t=1\mid x_{t-1}=0,\mathbf{s}) &= (1-\rho_{\mathrm{off}})\,f(\mathbf{s}),
+\end{align}
+where $f(\mathbf{s})$ is the CAST probability of \eqref{eq:cond}. With $\rho_{\mathrm{on}}=\rho_{\mathrm{off}}=0$ this is
+the memoryless TIN; with both equal to $1$ the node is frozen. For symmetric persistence $\rho$ the marginal obeys the
+exact recursion
+\begin{equation}
+  p_t=\rho\,p_{t-1}+(1-\rho)\,q_t,
+\end{equation}
+where $q_t$ is the CAST marginal \eqref{eq:jeffrey}. A system with persistence is considered \emph{at rest} before
+$t=0$ at the fixed point of these dynamics, $p^\ast=f(1-\rho_{\mathrm{off}})/\bigl((1-\rho_{\mathrm{on}})(1-f)+f(1-\rho_{\mathrm{off}})\bigr)$,
+which equals $f$ when $\rho_{\mathrm{on}}=\rho_{\mathrm{off}}$. The fixed point is computed once, with every action off and
+every profile at its $t=0$ factor. An idle system therefore stays idle \emph{only when the profiles are constant};
+Section~\ref{sec:tv} shows what happens otherwise. \emph{[tincast]}
+
+\subsection{Two engines}\label{sec:engines}
+
+\begin{description}
+  \item[\code{Simulator}] propagates probabilities forward with \eqref{eq:jeffrey}. It treats parents as independent.
+        It is fast, and exact when no two parents share a stochastic ancestor and persistence is symmetric.
+  \item[\code{ExactInference}] unrolls the net and eliminates variables exactly. It accounts for correlations between
+        parents and supports hard observations. Its cost grows with the structure of the unrolled graph; in a
+        quick benchmark (Section~\ref{sec:perf}) nets of a few dozen nodes over tens of steps ran in well under a second.
+\end{description}
+
+\subsection{Summary of semantic choices}
+
+Table~\ref{tab:choices} lists the semantic decisions and where they come from. Anything marked \emph{tincast} is a
+choice that you should verify against your own requirements.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{3.9cm}>{\raggedright\arraybackslash}p{7.3cm}>{\raggedright\arraybackslash}p{3.2cm}@{}}
+\toprule
+Topic & Behaviour in \code{tincast} & Source\\
+\midrule
+CAST aggregation & Equations \eqref{eq:pi-ni}--\eqref{eq:cond}, pluggable \code{Aggregator} & literature\\
+Delays & Integer, $\ge0$ on arcs (node delays folded into arcs); zero-delay arcs must be acyclic & literature, $0$ allowed: tincast\\
+Before a delayed effect arrives & Parent counts at its \emph{initial} probability (steady state, all actions off) & tincast\\
+Actions & $p_\mathrm{on}$ while scheduled, $p_\mathrm{off}$ otherwise; independent per step & literature (roots), tincast\\
+Root events & One static latent variable, perfectly correlated across time & tincast\\
+Strength $g$ & Used when the parent is false (default $0$); for an action it also applies before $t=0$ and whenever the action is off, so it moves the resting level; Section~\ref{sec:gcases} & literature (pair $(h,g)$), tincast\\
+Time-varying strengths & $\varphi(t)$ multiplies $h$ and $g$ at the child's time; an idle system stays idle only if profiles are constant (Section~\ref{sec:tv}) & literature (form), tincast\\
+Persistence & $(\rho_\mathrm{on},\rho_\mathrm{off})$ as above; rest state is the fixed point at the $t=0$ profile factors & tincast\\
+Evidence & Hard, on one time step; exact posterior by variable elimination & literature (route), tincast\\
+\bottomrule
+\end{tabular}
+\caption{Semantic choices of the library.}
+\label{tab:choices}
+\end{table}
+
+\subsection{Known limits}
+
+\begin{itemize}
+  \item Evidence is hard (the node is observed true or false) and applies to a single time step.
+  \item Exact inference is exponential in the worst case, and each node enumerates $2^{n}$ parent states.
+  \item The forward simulator is approximate under shared ancestors and under asymmetric persistence.
+  \item The resting state is computed once, at $t=0$: with a non-constant profile on an arc that is active at rest
+        ($g\neq0$, or $h$ from a parent with non-zero resting probability) an idle network drifts
+        (Section~\ref{sec:tv}).
+  \item The profile of an arc multiplies $h$ and $g$ together; there is no separate profile for $g$.
+  \item Actions are independent across time steps, so a single uncertain ``decision to execute'' over an interval is
+        not modelled.
+  \item The implementation has not been validated against the original TIN tools (for example Pythia) on published
+        networks with evidence.
+\end{itemize}
+
+% =====================================================================
+\section{Modelling best practices}\label{sec:practices}
+% =====================================================================
+
+This section collects practical guidance for building a TIN with CAST logic. It is the author's experience-based
+advice, \emph{not} a result taken from the cited papers; treat it as opinion and analysis to be challenged by domain
+experts. The recommendations follow from the properties of the model described above (Sections~\ref{sec:cast}
+to~\ref{sec:tincast}), and Part~II shows how to apply each one with the library.
+
+\subsection{Start from the decision, not from the data}
+
+A TIN answers questions of the form ``if we schedule these actions at these times, how does the likelihood of the
+effects of interest evolve?'' Before drawing any node, write down:
+\begin{enumerate}
+  \item the \textbf{decisions}: the courses of action you can choose among and their possible timings (these become
+        action nodes);
+  \item the \textbf{effects of interest}: the few outcome events that the comparison will be judged on (these become
+        the leaves you will read results from);
+  \item the \textbf{time horizon and resolution}: how far ahead, and what is the smallest interval that matters.
+\end{enumerate}
+Then add only the intermediate events needed to connect decisions to effects. A net with ten well-defined events
+that experts can review is usually more useful than one with eighty that nobody can check.
+
+\subsection{Structure}
+
+\paragraph{Layers and depth.} The network may have as many event layers as needed; the only structural rule is that
+actions are roots (they cannot have parents). An action may feed an event at any depth, so a late intervention is
+modelled by connecting the action directly to the event it influences, with the appropriate delay.
+
+\paragraph{Reactive behaviour is an event, not an action.} If a response depends on what happens in the model
+(for example ``the on-call team responds once the outage occurs''), model it as an event with the triggering event
+as parent. An action is exogenous: it follows its schedule whatever the state of the network. If you need to compare
+\emph{whether} a response happens, build separate scenarios (Section~\ref{sec:sensitivity}) rather than a conditional
+action.
+
+\paragraph{Keep fan-in small.} A node with $k$ influencing parents enumerates $2^{k}$ parent-state combinations
+(Table~\ref{tab:fanin}). Beyond about ten parents the cost, and also the ability of an expert to reason about the
+node, degrade quickly. Introduce intermediate \emph{mediator} events (``customer-facing impact'' rather than five
+separate technical symptoms) to group related causes.
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{@{}rr@{}}
+\toprule
+Parents $k$ & Combinations $2^{k}$\\
+\midrule
+4 & 16\\
+8 & 256\\
+12 & 4\,096\\
+16 (default limit) & 65\,536\\
+\bottomrule
+\end{tabular}
+\caption{Cost of the exact parent enumeration per node and per time step.}\label{tab:fanin}
+\end{table}
+
+\paragraph{Shared causes.} When one event influences two others that later converge on a common effect (a
+``diamond''), the forward simulator treats the converging parents as independent and is therefore approximate. Either
+accept this and check against the exact engine (Section~\ref{sec:engines}), or restructure so that the shared cause
+acts on the final node directly.
+
+\paragraph{Feedback.} Loops are allowed if every cycle contains at least one arc with a positive delay
+(Section~\ref{sec:feedback}). Use them only when the feedback is a real mechanism, such as an escalation that
+sustains itself, and justify the delay it carries.
+
+\subsection{Defining events}
+
+\begin{itemize}
+  \item \textbf{Make events crisp and binary.} ``Service unavailable'' can be checked as true or false;
+        ``service degraded'' cannot, unless a threshold is stated.
+  \item \textbf{Decide whether an event is a state or an occurrence.} ``System is down at time $t$'' is a state and
+        suits persistence; ``failure starts at time $t$'' is an occurrence and normally should not persist. The
+        persistence parameters only make sense for states.
+  \item \textbf{Use consistent names and units.} Names are identifiers in files, commands and plots: keep them short,
+        without spaces, and keep a data dictionary giving each event's precise definition.
+\end{itemize}
+
+\subsection{Choosing parameters}
+
+\paragraph{Baselines.} The baseline of an event with parents is its probability when none of the modelled influences
+acts (Section~\ref{sec:cast}); it should include causes that are real but left out of the model. A root event with
+no parents is a static latent variable (Section~\ref{sec:tincast}), so give it the probability you want it to keep for
+the whole horizon.
+
+\paragraph{Strengths.} Strengths are not conditional probabilities and should not be elicited as ``$P(\text{effect}\mid
+\text{cause})$''. Elicit them on a coarse ordinal scale and map the words to numbers once, for the whole model, for
+example weak $0.2$, moderate $0.4$, strong $0.6$, very strong $0.8$. Use sign to express promotion or inhibition.
+Avoid false precision: a value such as $0.37$ suggests a knowledge that experts rarely have.
+
+\paragraph{Use $g$ sparingly.} Leave $g=0$ unless the \emph{absence} of the parent has an effect of its own
+(for example, a safeguard whose absence raises the risk). A non-zero $g$ should be documented, because it is the part
+of CAST that readers most often overlook (Section~\ref{sec:gcases} shows every case). An arc with $h=g=0$ is inert; keep one only to record a relationship that
+was considered and judged to have no effect.
+
+\paragraph{Check the aggregation on small cases.} Before trusting a node with several parents, evaluate it in isolation
+(Section~\ref{sec:aggregator-demo}) and see whether the results match the experts' intuition. Three properties are
+worth knowing:
+\begin{itemize}
+  \item Same-sign influences accumulate and saturate: with a baseline of $0.1$, one arc of strength $0.3$ gives $0.37$,
+        while five such arcs give $0.85$. Many weak causes can therefore look like a strong one.
+  \item Opposing influences of equal size cancel exactly: with a baseline of $0.1$, strengths $+0.9$ and $-0.9$ leave
+        the node at $0.1$.
+  \item The effect of a given influence depends on the baseline (Section~\ref{sec:cast}): near $0$ or $1$ the room for
+        change is small.
+\end{itemize}
+
+\subsection{Time}
+
+\begin{itemize}
+  \item \textbf{Choose the step size first.} All delays and schedules are integer multiples of one step. Pick the
+        smallest interval that distinguishes your courses of action, and express every duration in it. A very fine
+        step increases the number of time slices, and so the cost of exact inference, without adding information.
+  \item \textbf{Set the horizon from the structure.} It should be at least the largest sum of delays along any path
+        from an action to an effect, plus some steps to see the effect settle. A horizon shorter than the path delay
+        shows no effect at all.
+  \item \textbf{Do not count a delay twice.} Node delays and arc delays are the same thing in the model; put each
+        delay on the arc, once.
+  \item \textbf{Separate decay from persistence.} Time-varying influence (Section~\ref{sec:tv}) describes a cause that
+        weakens \emph{while it is still true}; persistence (Section~\ref{sec:persistence-theory}) describes an effect
+        that remains true \emph{after} its cause has gone. They answer different questions, and using both for one
+        phenomenon double-counts it.
+  \item \textbf{Model uncertain execution with $p_{\text{on}}$ and $p_{\text{off}}$.} An action that is only
+        probably carried out should have $p_{\text{on}}<1$, rather than being given artificially weak arcs.
+\end{itemize}
+
+\subsection{Evidence}
+
+\begin{itemize}
+  \item Evidence is hard (true or false) and applies to one node at one time step. Observe at a time that is
+        consistent with the delays: an observation made before a cause can reach the node cannot reflect that
+        cause.
+  \item Evidence that has probability zero under the model is reported as an error rather than silently adjusted;
+        treat it as a prompt to review the structure or the baselines.
+  \item Posterior values are as reliable as the CAST parameters behind them, which are not calibrated probabilities
+        (Section~\ref{sec:caveats}). Use the revised beliefs to compare and rank hypotheses, not as quantitative
+        forecasts.
+\end{itemize}
+
+\subsection{Using the results}
+
+\begin{itemize}
+  \item \textbf{Compare scenarios; do not read absolute numbers.} The same model, evaluated under two schedules of
+        actions, is the most defensible use (Section~\ref{sec:sensitivity}). Differences are more meaningful than
+        levels.
+  \item \textbf{Run sensitivity sweeps.} Vary the strengths in a plausible range and check whether the ranking of
+        courses of action changes. If it does, the conclusion depends on parameters that the experts cannot
+        determine; say so.
+  \item \textbf{Use the two engines as a check.} A large gap between the forward simulation and the exact engine
+        (Section~\ref{sec:engines}) points to shared causes or asymmetric persistence that the quick method
+        ignores.
+\end{itemize}
+
+\subsection{Documentation and validation}
+
+\begin{itemize}
+  \item Keep the model in a JSON or YAML file (Section~\ref{sec:files}) under version control, with a short
+        note on the source of each parameter (expert, date, assumption).
+  \item Generate a structure diagram (Section~\ref{sec:diagrams}) and review it with the domain experts before
+        discussing any numbers: most modelling errors are visible in the structure.
+  \item Test the model with limiting cases: with all actions off and constant profiles, the network should stay at rest
+        (Section~\ref{sec:persistence-theory}); if it moves, look for a non-constant profile on an arc that is active at
+        rest (Section~\ref{sec:tv}); with an action on and a single path, the effect should appear exactly
+        after the sum of the delays.
+  \item Record what was \emph{not} validated. This library has not been validated against the original TIN tools on
+        published networks with evidence, and the same caution applies to any model you build with it.
+\end{itemize}
+
+\subsection{Common pitfalls}
+
+\begin{table}[ht]
+\centering
+\begin{tabular}{@{}p{0.30\linewidth}p{0.30\linewidth}p{0.34\linewidth}@{}}
+\toprule
+Pitfall & Why it matters & Remedy\\
+\midrule
+Reading strengths as probabilities & CAST parameters are not conditional probabilities & Elicit on an ordinal scale; compare scenarios\\
+\addlinespace
+Many weak causes of one effect & Same-sign influences saturate & Group them into a mediator event; check the node in isolation\\
+\addlinespace
+A conditional action & Actions follow a fixed schedule & Use an event for the reaction, or run separate scenarios\\
+\addlinespace
+Horizon too short & Delays add along a path & Horizon $\ge$ longest path delay plus settling time\\
+\addlinespace
+Decay and persistence for one phenomenon & The effect is counted twice & Choose the one that matches the mechanism\\
+\addlinespace
+Wide fan-in & $2^{k}$ enumeration; unreviewable node & Introduce intermediate events\\
+\addlinespace
+Trusting the forward result with shared causes & Parents are treated as independent & Check with the exact engine\\
+\bottomrule
+\end{tabular}
+\caption{Frequent modelling mistakes and how to avoid them.}\label{tab:pitfalls}
+\end{table}
+
+\subsection{Checklist}
+
+\begin{enumerate}
+  \item Decisions, effects of interest, step size and horizon are written down.
+  \item Every event has a crisp definition and is marked as state or occurrence.
+  \item Actions are roots; reactions are events; fan-in is small.
+  \item Strengths come from one ordinal scale; $g\neq 0$ is documented.
+  \item Delays are on arcs only; the horizon covers the longest path.
+  \item Decay and persistence are not used for the same phenomenon.
+  \item Nodes with several parents were checked in isolation.
+  \item Results are compared across scenarios and across a sensitivity range.
+  \item The structure diagram was reviewed by the domain experts.
+\end{enumerate}
+
+% =====================================================================
+\section{Related approaches and reading list}\label{sec:refs}
+% =====================================================================
+
+\paragraph{Where CAST sits.} CAST generalises noisy-OR-style parameterisations to opposing influences while giving up
+a probabilistic reading of its parameters \cite{Zagorecki06}. The DeMorgan gate \cite{Druzdzel08} is a probabilistically
+grounded alternative for opposing influences. If you need \emph{learned} or \emph{discovered} timed causal structure
+rather than expert-specified influence, probabilistic temporal logics such as PCTL are a different formalism with
+explicit time windows and probability bounds \cite{Kleinberg09}.
+
+\paragraph{Reading order.}
+(1) The GeNIe documentation of the CAST gate \cite{GeNIe} for the single-parent semantics;
+(2) Haider and Levis \cite{HaiderLevis08} for the aggregation steps and dynamic influence nets;
+(3) Haider and Zaidi \cite{HaiderZaidi04} for the TIN-to-time-sliced-network transformation;
+(4) Zaidi et al.\ \cite{Zaidi09} for time-varying influences and cycles;
+(5) the DSTO critique \cite{DSTO14} to understand the limits of the logic;
+(6) for further background on timed influence models, \cite{WagenhalsLevis,TheoryIN}.
+
+
+% =====================================================================
+\part{Using the library}
+% =====================================================================
+
+\section{Setup}
+
+\paragraph{Requirements.} Python 3.9 or later and \code{numpy}. Optional: \code{matplotlib} for plots and
+\code{pyyaml} for YAML model files. The development tools (\code{pytest}, \code{ruff}, \code{mypy}) are only needed
+if you modify the library.
+
+\paragraph{Installation.} Unpack the project and, from its root, either install it in editable mode with
+\code{pip install -e .} or simply run Python from that directory (the package is the folder \code{tincast/}). The test
+suite, which also runs all docstring examples, is started with \code{pytest}. In the environment used to write this
+tutorial the library was run directly from the source tree and the test suite passed; the \code{pip} installation step
+itself could not be exercised offline.
+
+\paragraph{Package layout.}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{5.0cm}>{\raggedright\arraybackslash}p{9.8cm}@{}}
+\toprule
+Module & Responsibility\\
+\midrule
+\code{tincast.model} & \code{TIN}, \code{EventNode}, \code{ActionNode}, \code{Arc}, \code{Interval}, \code{Persistence}\\
+\code{tincast.influence} & Time profiles: constant, exponential decay, saturating rise, piecewise, custom\\
+\code{tincast.aggregation} & \code{Aggregator} (abstract) and \code{CastAggregator}\\
+\code{tincast.mechanism} & \code{Mechanism}: turns a node's arcs into probabilities (used by both engines)\\
+\code{tincast.simulation} & \code{Simulator}: fast forward propagation\\
+\code{tincast.inference} & \code{ExactInference}, \code{Observation}: evidence and belief revision\\
+\code{tincast.results} & \code{Trajectory}, \code{SimulationResult}, \code{Posterior}\\
+\code{tincast.io}, \code{cli}, \code{plotting} & JSON/YAML files, command line, plots\\
+\code{tincast.diagrams} & \code{MermaidExporter}, \code{DrawioExporter}: structure diagrams\\
+\bottomrule
+\end{tabular}
+\caption{Modules of the library.}
+\end{table}
+
+\paragraph{Running example.} The tutorial uses a small IT-operations model. A \emph{traffic spike} (an action) raises
+the chance of \emph{overload}; a \emph{failover} switch (another action) lowers it; overload causes an
+\emph{outage}, which may lead to an \emph{escalation}. The structure is the one in Figure~\ref{fig:network}. Each
+listing continues from the previous ones, so variables defined earlier (\code{tin}, \code{res}, \dots) are reused.
+
+% =====================================================================
+\section{Your first model}
+% =====================================================================
+
+\subsection{Building the network}
+
+A model is a \code{TIN} object. You add \emph{actions} (scheduled inputs) and \emph{events} (nodes whose probability
+is computed), then connect them with arcs carrying the strength $h$ and a delay.
+
+\begin{lstlisting}[style=pycode]
+from tincast import TIN, Simulator
+
+tin = TIN()
+tin.add_action("Traffic_spike", [(1, 6)])        # on for t = 1..5
+tin.add_action("Failover", [(3, None)])          # on from t = 3, forever
+tin.add_event("Overload", baseline=0.10)
+tin.add_event("Outage", baseline=0.05)
+tin.add_event("Escalation", baseline=0.10)
+
+tin.connect("Traffic_spike", "Overload", h=0.7, delay=1)
+tin.connect("Failover", "Overload", h=-0.6, delay=2)
+tin.connect("Overload", "Outage", h=0.8, delay=1)
+tin.connect("Outage", "Escalation", h=0.7, delay=2)
+print(tin)
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+TIN(nodes=5, arcs=4)
+\end{lstlisting}
+
+The schedule of an action is a list of intervals \code{(start, end)}, where the end is exclusive and \code{None}
+means ``forever''. \texttt{Traffic\_spike} is therefore on at $t=1,\dots,5$ and \code{Failover} from $t=3$ onwards.
+The unspecified strength $g$ defaults to $0$ (the parent being false has no influence), and the unspecified delay
+defaults to $0$.
+
+\subsection{Running the simulation}
+
+\code{Simulator(tin).run(steps)} returns the probability of every node at $t=0,\dots,\code{steps}$.
+
+\begin{lstlisting}[style=pycode]
+res = Simulator(tin).run(steps=12)
+print(res.names)
+print(res.to_csv(3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+('Traffic_spike', 'Failover', 'Overload', 'Outage', 'Escalation')
+t,Traffic_spike,Failover,Overload,Outage,Escalation
+0,0.000,0.000,0.100,0.126,0.179
+1,1.000,0.000,0.100,0.126,0.179
+2,1.000,0.000,0.730,0.126,0.179
+3,1.000,1.000,0.730,0.605,0.179
+4,1.000,1.000,0.730,0.605,0.179
+5,1.000,1.000,0.325,0.605,0.481
+6,0.000,1.000,0.325,0.297,0.481
+7,0.000,1.000,0.040,0.297,0.481
+8,0.000,1.000,0.040,0.080,0.287
+9,0.000,1.000,0.040,0.080,0.287
+10,0.000,1.000,0.040,0.080,0.151
+11,0.000,1.000,0.040,0.080,0.151
+12,0.000,1.000,0.040,0.080,0.151
+\end{lstlisting}
+
+Action columns show the probability of the action being on ($0$ or $1$ here). Event columns are probabilities that
+the event is true. Figure~\ref{fig:first} plots the three events.
+
+\subsection{Reading the numbers}\label{sec:readnumbers}
+
+The numbers can be verified by hand with the rules of Part~I. This is worth doing once, because it builds trust in
+what the library computes.
+\begin{itemize}
+  \item \textbf{Overload at $t=2$:} the spike turned on at $t=1$ and arrives after one step. One promoting strength,
+        $0.7$: $0.10+0.90\cdot0.7=0.73$.
+  \item \textbf{Overload at $t=5,6$:} the spike is still acting (it ends after $t=5$, plus one step of delay) and the
+        failover, switched on at $t=3$, now arrives after two steps. $\PI=0.7$, $\NI=0.6$, so
+        $\AI=(0.7-0.6)/(1-0.6)=0.25$ and $0.10+0.90\cdot0.25=0.325$.
+  \item \textbf{Overload from $t=7$:} only the failover acts: $0.10\,(1-0.6)=0.04$.
+  \item \textbf{Outage at $t=3$:} the overload is $0.73$ at $t=2$. If overload is true, the outage probability is
+        $0.05+0.95\cdot0.8=0.81$; otherwise it is $0.05$. Hence $0.73\cdot0.81+0.27\cdot0.05\approx0.605$.
+\end{itemize}
+
+Results can be read as numpy arrays or single values, and the initial state (the value delayed parents have before their
+first effect arrives) is stored with the result.
+
+\begin{lstlisting}[style=pycode]
+print(res["Outage"].round(3))            # a numpy view of one column
+print(round(res.at("Outage", 3), 3))     # a single value
+print({k: round(v, 3) for k, v in res.initial.items()})
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+[0.126 0.126 0.126 0.605 0.605 0.605 0.297 0.297 0.08  0.08  0.08  0.08
+ 0.08 ]
+0.605
+{'Traffic_spike': 0.0, 'Failover': 0.0, 'Overload': 0.1, 'Outage': 0.126, 'Escalation': 0.179}
+\end{lstlisting}
+
+\begin{callout}{The baseline is not the resting probability}
+\code{Outage} has baseline $0.05$ but starts at $0.126$. The baseline is the probability \emph{in isolation}; once the
+parent \code{Overload} (resting probability $0.10$) is present, the resting probability is
+$0.9\cdot0.05+0.1\cdot0.81=0.126$. The library computes this ``steady state with all actions off'' and uses it as the
+history before $t=0$.
+\end{callout}
+
+\subsection{Plotting}
+
+\texttt{plot\_trajectory} draws step curves and optionally saves a file. It needs \code{matplotlib}.
+
+\begin{lstlisting}[style=pycode]
+from tincast.plotting import plot_trajectory
+
+plot_trajectory(res, "figures/fig_first_run.png",
+                nodes=["Overload", "Outage", "Escalation"],
+                title="Incident model: probability over time")
+\end{lstlisting}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.78\linewidth]{fig_first_run.png}
+  \caption{Probability of the three events over time in the incident model.}
+  \label{fig:first}
+\end{figure}
+
+% =====================================================================
+\section{Anatomy of a model}
+% =====================================================================
+
+\subsection{Nodes}
+
+\begin{description}
+  \item[\code{EventNode}] created by \texttt{tin.add\_event(name, baseline=0.5, persistence=None)}. Its probability follows
+        from its parents. A node with no influencing parent is a \emph{static root}: a latent variable that keeps its
+        baseline and is perfectly correlated across time.
+  \item[\code{ActionNode}] created by \texttt{tin.add\_action(name, schedule, p\_on=1.0, p\_off=0.0)}. It cannot have
+        parents. Its probability is \texttt{p\_on} while a scheduled interval is active and \texttt{p\_off} otherwise. Use
+        $p_\mathrm{on}<1$ to model an action that may not execute.
+\end{description}
+
+Schedules accept \code{Interval(start, end)} objects or plain \code{(start, end)} tuples. Intervals are half-open:
+\code{Interval(2, 5)} covers $t=2,3,4$.
+
+\subsection{Arcs}\label{sec:arcs-api}
+
+\code{tin.connect(parent, child, h, g=0.0, delay=0, profile=None)} creates an immutable \code{Arc}. Strengths must lie
+in $[-1,1]$, delays are integers $\ge0$, and at most one arc may join the same pair of nodes. An arc with
+$h=g=0$ is \emph{inert}: it is ignored by the evaluators and does not make its child a non-root.
+
+Both strengths are arguments of \code{connect}. \code{h} is required and is the strength used when the parent is true;
+\code{g} is optional (default $0$) and is the strength used when the parent is false. The listing builds a small network
+from scratch with a non-zero $g$, then an arc with every argument set.
+
+\begin{lstlisting}[style=pycode]
+from tincast import TIN, Simulator, ExponentialDecay, CastAggregator
+from tincast.mechanism import Mechanism
+
+agg = CastAggregator()
+small = TIN()
+small.add_event("Monitoring_ok", baseline=0.8)
+small.add_event("Outage", baseline=0.05)
+arc = small.connect("Monitoring_ok", "Outage", h=-0.4, g=0.3)   # h: parent true, g: parent false
+print(arc.h, arc.g)
+print(arc.strength(True, 0), arc.strength(False, 0))            # the strength picked for each parent state
+print(Mechanism(small, "Outage", agg).table(0).round(3))        # index 0: Monitoring_ok false, 1: true
+print(round(Simulator(small).initial_state()["Outage"], 3))     # resting probability
+
+full = TIN()
+full.add_action("Patch", [(2, 6)])
+full.add_event("Service", baseline=0.3)
+print(full.connect("Patch", "Service", h=0.7, g=-0.2, delay=1, profile=ExponentialDecay(rate=0.1)))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+-0.4 0.3
+-0.4 0.3
+[0.335 0.03 ]
+0.091
+Arc(parent='Patch', child='Service', h=0.7, g=-0.2, delay=1, profile=ExponentialDecay(rate=0.1, start=0))
+\end{lstlisting}
+
+With the monitoring system healthy the outage probability is $0.05-0.05\cdot0.4=0.03$; with it broken it is
+$0.05+0.95\cdot0.3=0.335$. The monitoring is healthy with probability $0.8$, so the resting outage probability is
+$0.8\cdot0.03+0.2\cdot0.335=0.091$. Section~\ref{sec:gcases} compares every sign pattern of $(h,g)$.
+
+\subsection{Reading a model}
+
+The network exposes read-only views and a few queries:
+\begin{itemize}
+  \item \code{tin.names}, \code{tin.nodes} (a mapping from name to node) and \code{tin.arcs};
+  \item \code{tin.incoming(name)}: all arcs into a node, and \code{tin.influencing(name)}: the non-inert ones;
+  \item \code{tin.is_static_root(name)}: whether an event has no influencing parent;
+  \item \code{tin.topological_order()}: an order in which zero-delay parents precede their children.
+\end{itemize}
+
+\subsection{Validation}
+
+Mistakes are reported with specific exceptions, all subclasses of \code{TINError} (and of \code{ValueError} for bad
+input), so they are easy to catch.
+
+\begin{lstlisting}[style=pycode]
+from tincast import ModelError, CycleError
+
+bad = TIN()
+bad.add_event("A"); bad.add_event("B")
+for attempt in (
+    lambda: bad.connect("A", "B", h=1.3),                    # strength out of range
+    lambda: bad.connect("A", "Z", h=0.2),                    # unknown node
+    lambda: bad.connect("A", "B", h=0.2, delay=-1),          # negative delay
+    lambda: bad.add_event("A"),                              # duplicate name
+):
+    try:
+        attempt()
+    except ModelError as exc:
+        print("ModelError:", exc)
+
+bad.connect("A", "B", h=0.5)
+bad.connect("B", "A", h=0.5)                                 # zero-delay loop
+try:
+    Simulator(bad)
+except CycleError as exc:
+    print("CycleError:", exc)
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+ModelError: strength h=1.3 on A->B outside [-1, 1]
+ModelError: unknown node 'Z'
+ModelError: delay on A->B must be an integer >= 0, got -1
+ModelError: duplicate node 'A'
+CycleError: zero-delay cycle among nodes: ['A', 'B']
+\end{lstlisting}
+
+Cycles are allowed if every cycle contains at least one arc with delay $\ge1$ (Section~\ref{sec:feedback}). Only
+zero-delay cycles are rejected, because they would have no well-defined evaluation order.
+
+% =====================================================================
+\section{Understanding causal strengths}
+% =====================================================================
+
+\subsection{The aggregator in isolation}\label{sec:aggregator-demo}
+
+\code{CastAggregator} is a callable: given a baseline and the list of selected strengths it returns the conditional
+probability of Equation~\eqref{eq:cond}. The method \texttt{net\_influence} exposes the netted value $\AI$.
+
+\begin{lstlisting}[style=pycode]
+from tincast import CastAggregator
+
+agg = CastAggregator()
+print(round(agg(0.10, [0.7]), 3))          # one promoting parent
+print(round(agg(0.10, [-0.6]), 3))         # one inhibiting parent
+print(round(agg(0.10, [0.7, -0.6]), 3))    # both at once
+print(round(agg.net_influence([0.7, -0.6]), 3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+0.73
+0.04
+0.325
+0.25
+\end{lstlisting}
+
+The four results correspond to ``spike only'' ($0.73$), ``failover only'' ($0.04$) and ``both'' ($0.325$, from
+$\AI=0.25$), exactly the values seen in the simulation.
+
+\subsection{The mechanism of a node}
+
+A \code{Mechanism} turns all influencing arcs of one node into a conditional probability table, and into a marginal
+for independent parents. Both engines use it, which is why they agree on the model. Looking at it is the best way to
+understand a node.
+
+\begin{lstlisting}[style=pycode]
+from tincast.mechanism import Mechanism
+
+mech = Mechanism(tin, "Overload", agg)
+print([a.parent for a in mech.arcs])
+print(mech.table(0).round(3))                 # axis 0: Traffic_spike, axis 1: Failover
+print(round(mech.marginal([1.0, 1.0], 0), 3)) # both parents certainly true
+print(round(mech.marginal([0.5, 0.2], 0), 3)) # uncertain parents
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+['Traffic_spike', 'Failover']
+[[0.1   0.04 ]
+ [0.73  0.325]]
+0.325
+0.368
+\end{lstlisting}
+
+Axis~0 of the table is \texttt{Traffic\_spike} and axis~1 is \code{Failover} (the order of \code{mech.arcs}); index $1$
+means ``true''. The row for ``spike true, failover true'' is $0.325$.
+
+\subsection{Using \texorpdfstring{$g$}{g}: the effect of a parent being false}
+
+So far all arcs had $g=0$. A non-zero $g$ lets the \emph{absence} of a cause matter (a first example with
+\code{connect} is in Section~\ref{sec:arcs-api}). Below, a monitoring system that is
+healthy ($h=-0.4$) lowers the outage probability and one that is broken ($g=+0.3$) raises it. Because models are
+immutable once arcs are added, the example copies the model through its dictionary form (see
+Section~\ref{sec:files}) and edits it.
+
+\begin{lstlisting}[style=pycode]
+spec = tin.to_dict()                       # copy the model through its dict form
+spec["nodes"].append({"name": "Monitoring_ok", "baseline": 0.8})
+spec["arcs"].append({"parent": "Monitoring_ok", "child": "Outage",
+                     "h": -0.4, "g": 0.3})   # healthy monitoring helps, broken monitoring hurts
+tin_m = TIN.from_dict(spec)
+
+base = Simulator(tin).initial_state()["Outage"]
+mon = Simulator(tin_m).initial_state()["Outage"]
+print(round(base, 3), round(mon, 3))
+print(Mechanism(tin_m, "Outage", agg).table(0).round(3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+0.126 0.154
+[[0.335 0.03 ]
+ [0.867 0.683]]
+\end{lstlisting}
+
+The table now has axes (\code{Overload}, \texttt{Monitoring\_ok}); for example, overload false and monitoring broken gives
+$0.05+0.95\cdot0.3=0.335$. The resting outage probability rises from $0.126$ to $0.154$ because monitoring is only
+healthy with probability $0.8$.
+
+\subsection{A catalogue of \texorpdfstring{$g$}{g} cases}\label{sec:gcases}
+
+The file \texttt{examples/example\_g\_cases.yaml} (Appendix~\ref{app:gcases}) collects every way $g$ can be used. It has
+three parts; run it with \code{python -m tincast examples/example\_g\_cases.yaml --steps 12}. The figures are regenerated
+by \texttt{docs/make\_g\_figures.py}.
+
+\paragraph{Part A: one parent, every sign pattern.} A root event \code{P} is true half the time and six children share
+the baseline $0.3$, so they are directly comparable. Table~\ref{tab:gpatterns} lists the patterns, and
+Figure~\ref{fig:gpatterns} shows the conditional probabilities (left) and what observing the child tells us about
+\code{P} (right).
+
+\begin{table}[ht]
+\centering\small
+\resizebox{\linewidth}{!}{%
+\begin{tabular}{@{}lllrrrrr@{}}
+\toprule
+Child & $(h,g)$ & Reading & $\Prob(c\mid P)$ & $\Prob(c\mid\neg P)$ & marginal & $\Prob(P\mid c)$ & $\Prob(P\mid\neg c)$\\
+\midrule
+\code{A_h_only}       & $(+0.7,\ 0)$     & only presence counts (default)       & 0.790 & 0.300 & 0.545 & 0.725 & 0.231\\
+\code{B_enabler}      & $(+0.7,-0.5)$    & present promotes, absent inhibits    & 0.790 & 0.150 & 0.470 & 0.840 & 0.198\\
+\code{C_safeguard}    & $(-0.5,+0.4)$    & present protects, absent exposes     & 0.150 & 0.580 & 0.365 & 0.205 & 0.669\\
+\code{D_both_promote} & $(+0.7,+0.3)$    & either state promotes, presence more & 0.790 & 0.510 & 0.650 & 0.608 & 0.300\\
+\code{E_both_inhibit} & $(-0.6,-0.3)$    & either state inhibits, presence more & 0.120 & 0.210 & 0.165 & 0.364 & 0.527\\
+\code{F_absence_only} & $(0,+0.6)$       & only absence counts                  & 0.300 & 0.720 & 0.510 & 0.294 & 0.714\\
+\bottomrule
+\end{tabular}}
+\caption{Part A of the catalogue (baseline $0.3$, $\Prob(P)=0.5$). $c$ is the child. The posterior columns come from
+\code{ExactInference} with the child observed at $t=0$.}
+\label{tab:gpatterns}
+\end{table}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{fig_g_patterns.png}
+  \caption{Part A. Left: $\Prob(c\mid P)$ uses $h$, $\Prob(c\mid\neg P)$ uses $g$; diamonds mark the marginal. Right:
+  posterior of \code{P} after observing the child true or false, against the prior $0.5$.}
+  \label{fig:gpatterns}
+\end{figure}
+
+Three things to notice.
+\begin{itemize}
+  \item What matters for reasoning is the \emph{difference} between $\Prob(c\mid P)$ and $\Prob(c\mid\neg P)$, not the sign
+        of $h$ alone. In \code{D_both_promote} both strengths are positive, yet the child is still more likely when
+        \code{P} is true; in \code{E_both_inhibit} both are negative and \code{P} being true makes the child
+        \emph{less} likely, so observing the child true lowers $\Prob(P)$ to $0.364$.
+  \item A non-zero $g$ makes evidence more informative. Going from \code{A_h_only} to \code{B_enabler} leaves
+        $\Prob(c\mid P)$ unchanged and lowers $\Prob(c\mid\neg P)$ from $0.30$ to $0.15$, so observing the child true
+        raises $\Prob(P)$ from $0.725$ to $0.840$.
+  \item $h=0$ with $g\neq0$ (\code{F_absence_only}) is a legal, non-inert arc: only the \emph{absence} of \code{P}
+        matters. It behaves like a positive arc from ``not \code{P}''.
+\end{itemize}
+With a \emph{single} parent, $g$ can always be traded for a different baseline and $h$: set the new baseline to
+$\Prob(c\mid\neg P)$ and choose the new $h$ so that $\Prob(c\mid P)$ is unchanged (for \code{B_enabler}: baseline $0.15$,
+$h\approx0.75$). The two models are identical, but the baseline no longer means what it did. The real gain from $g$ comes
+with two or more parents.
+
+\paragraph{Part B: two parents, ``both needed''.} With $g=0$ a single true parent is enough; with a negative $g$ on both
+arcs, the absence of each parent pulls the child down (Figure~\ref{fig:gtwo}).
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.82\linewidth]{fig_g_two_parents.png}
+  \caption{Part B. $\Prob(c\mid X,Y)$ for \code{Either_g0} ($g=0$) and \code{Both_needed} ($g=-0.8$), both with $h=0.8$
+  and baseline $0.3$.}
+  \label{fig:gtwo}
+\end{figure}
+
+The marginal drops from $0.748$ to $0.396$. Note that ``one parent true, one false'' gives exactly the baseline $0.3$, not
+$\approx0$: the promoting $+0.8$ and the inhibiting $-0.8$ cancel in the CAST netting step. So $g$ gives a \emph{soft}
+requirement, not a Boolean AND.
+
+\paragraph{Part C: time.} Three effects, in Figure~\ref{fig:gdyn}.
+\begin{itemize}
+  \item \emph{An action arc with $g$.} \code{Service_g} ($h=0.7$, $g=-0.3$) equals \code{Service_plain} while the action is
+        on ($0.79$), because only $h$ is used then. The difference is at rest: $0.21$ instead of $0.30$, before the action
+        and again after it ends. The baseline is therefore \emph{not} the ``nothing happens'' level any more.
+  \item \emph{With persistence} (\code{Service_sticky}) the same arc gives a gradual rise and a slow return.
+  \item \emph{With a fading profile} (\code{G_fading}) the profile multiplies $g$ as well as $h$, so an idle system drifts
+        toward the baseline (callout in Section~\ref{sec:tv}); \code{C_safeguard} has the same $(h,g)$ with a constant
+        profile and stays flat at $0.365$.
+\end{itemize}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=\linewidth]{fig_g_dynamics.png}
+  \caption{Part C. Left: an action arc with $g=0$, with $g=-0.3$, and with $g=-0.3$ plus persistence $0.6$ (the action is
+  on for $t=3..7$ and acts after a delay of one step). Right: the same $(h,g)$ with a constant and with a decaying
+  profile, with no action firing.}
+  \label{fig:gdyn}
+\end{figure}
+
+\paragraph{Rules of thumb.} Keep $g=0$ unless the absence of the parent matters in its own right. Put $g$ on event
+parents rather than on action arcs, because on an action arc it only lowers or raises the resting level. Document every
+non-zero $g$, check the idle trajectories (Section~\ref{sec:tv}), and remember that a single-parent $g$ is only a
+re-parameterisation of the baseline.
+
+\subsection{Zero strengths and inert arcs}
+
+A strength of exactly zero is neutral. Setting $h=g=0$ removes the influence completely, and the library then treats
+the arc as if it did not exist for evaluation purposes.
+
+\begin{lstlisting}[style=pycode]
+tin_z = TIN.from_dict(spec)
+print(len(tin_z.influencing("Outage")))      # Overload and Monitoring_ok
+tin_z2 = TIN()
+tin_z2.add_event("A"); tin_z2.add_event("B")
+tin_z2.connect("A", "B", h=0.0, g=0.0)       # inert arc
+print(tin_z2.is_static_root("B"), len(tin_z2.influencing("B")))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+2
+True 0
+\end{lstlisting}
+
+\subsection{Mixing positive and negative influences}
+
+Several parents with opposite signs are netted as in Figure~\ref{fig:mixed}: equal strengths cancel to the baseline, and
+the stronger side wins by a rescaled margin. If you see an unexpected result, evaluate the aggregator directly on the
+strengths involved, as above, and compare with the surface in Figure~\ref{fig:mixed}.
+
+% =====================================================================
+\section{Delays and feedback}
+% =====================================================================
+
+\subsection{Effect of an arc delay}
+
+A delay $d$ means that the child at time $t$ sees the parent as it was at $t-d$. Sweeping the delay on the arc
+\code{Overload}$\to$\code{Outage} shows the outage arriving later:
+
+\begin{lstlisting}[style=pycode]
+def build_incident(outage_delay=1, failover_start=3):
+    m = TIN()
+    m.add_action("Traffic_spike", [(1, 6)])
+    m.add_action("Failover", [(failover_start, None)])
+    m.add_event("Overload", baseline=0.10)
+    m.add_event("Outage", baseline=0.05)
+    m.add_event("Escalation", baseline=0.10)
+    m.connect("Traffic_spike", "Overload", h=0.7, delay=1)
+    m.connect("Failover", "Overload", h=-0.6, delay=2)
+    m.connect("Overload", "Outage", h=0.8, delay=outage_delay)
+    m.connect("Outage", "Escalation", h=0.7, delay=2)
+    return m
+
+for d in range(0, 5):
+    r = Simulator(build_incident(outage_delay=d)).run(12)
+    first = int(next(t for t in r.times if r.at("Outage", t) > 0.5))
+    print(f"delay={d}  first t with P(Outage)>0.5: {first}")
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+delay=0  first t with P(Outage)>0.5: 2
+delay=1  first t with P(Outage)>0.5: 3
+delay=2  first t with P(Outage)>0.5: 4
+delay=3  first t with P(Outage)>0.5: 5
+delay=4  first t with P(Outage)>0.5: 6
+\end{lstlisting}
+
+With delay $0$ the outage follows the overload in the \emph{same} time step. The library evaluates nodes in an order in
+which zero-delay parents come first (\texttt{tin.topological\_order()}), so this is well defined as long as there is no
+zero-delay cycle.
+
+\subsection{Feedback loops}\label{sec:feedback}
+
+A loop is allowed if it contains a delay. Below, outages feed back into overload after three steps (a ``retry storm'').
+
+\begin{lstlisting}[style=pycode]
+spec_fb = tin.to_dict()
+spec_fb["arcs"].append({"parent": "Outage", "child": "Overload",
+                        "h": 0.5, "delay": 3})               # retry storm: outages cause overload
+tin_fb = TIN.from_dict(spec_fb)                              # delayed cycles are allowed
+r_fb = Simulator(tin_fb).run(14)
+r_0 = Simulator(tin).run(14)
+print("without feedback:", r_0["Overload"].round(2))
+print("with feedback:   ", r_fb["Overload"].round(2))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+without feedback: [0.1  0.1  0.73 0.73 0.73 0.32 0.32 0.04 0.04 0.04 0.04 0.04 0.04 0.04
+ 0.04]
+with feedback:    [0.19 0.19 0.76 0.76 0.76 0.39 0.54 0.06 0.06 0.05 0.06 0.04 0.04 0.04
+ 0.04]
+\end{lstlisting}
+
+Two effects are visible. The \emph{resting} overload probability rises from $0.10$ to $0.19$ because the loop raises the
+steady state before $t=0$. And the overload shows a second bump at $t=6$ as the earlier outage feeds back. The library
+computes the initial steady state by iterating to a fixed point and raises \code{ModelError} if it does not converge.
+
+% =====================================================================
+\section{Time-varying influence}\label{sec:tv}
+% =====================================================================
+
+An influence \emph{profile} multiplies both strengths of an arc at the child's evaluation time (Section~\ref{sec:tincast}).
+Profiles are small objects with a method \code{factor(t)}:
+
+\begin{lstlisting}[style=pycode]
+from tincast import ExponentialDecay, SaturatingRise, PiecewiseConstant
+
+decay = ExponentialDecay(rate=0.5, start=1)
+print([round(decay.factor(t), 3) for t in range(0, 7)])
+rise = SaturatingRise(rate=0.7, start=2)
+print([round(rise.factor(t), 3) for t in range(0, 7)])
+steps = PiecewiseConstant(steps=((3, 0.5), (6, 0.0)))
+print([steps.factor(t) for t in range(0, 8)])
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+[1.0, 1.0, 0.607, 0.368, 0.223, 0.135, 0.082]
+[0.0, 0.0, 0.0, 0.503, 0.753, 0.878, 0.939]
+[1.0, 1.0, 1.0, 0.5, 0.5, 0.5, 0.0, 0.0]
+\end{lstlisting}
+
+\code{ExponentialDecay(rate, start)} equals $1$ up to \code{start} and then decays; \code{SaturatingRise} starts at $0$ and
+builds up; \code{PiecewiseConstant} applies explicit factors from given start times. Attach a profile to an arc through
+the \code{profile} argument of \code{connect}, or through the \code{"profile"} entry of an arc in the dictionary form.
+
+\begin{lstlisting}[style=pycode]
+def with_profile(profile):
+    """Copy of the incident model with `profile` on the Traffic_spike arc."""
+    d = tin.to_dict()                       # arcs are immutable: edit the dict form instead
+    for arc in d["arcs"]:
+        if arc["parent"] == "Traffic_spike":
+            arc["profile"] = profile.to_dict()
+    return TIN.from_dict(d)
+
+constant_run = Simulator(tin).run(12)
+decay_run = Simulator(with_profile(ExponentialDecay(rate=0.6, start=1))).run(12)
+print("constant:", constant_run["Overload"].round(3))
+print("decay:   ", decay_run["Overload"].round(3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+constant: [0.1   0.1   0.73  0.73  0.73  0.325 0.325 0.04  0.04  0.04  0.04  0.04
+ 0.04 ]
+decay:    [0.1   0.1   0.446 0.29  0.204 0.043 0.041 0.04  0.04  0.04  0.04  0.04
+ 0.04 ]
+\end{lstlisting}
+
+With the decay the first effect of the spike on \code{Overload} is weaker and fades quickly (Figure~\ref{fig:timevarying}):
+at $t=2$ the factor is $e^{-0.6}\approx0.549$, so overload is $0.10+0.90\cdot0.7\cdot0.549\approx0.446$.
+
+\begin{lstlisting}[style=pycode]
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+fig, axes = plt.subplots(1, 2, figsize=(9, 3.4))
+t = range(0, 13)
+for label, p in [("decay $\\lambda=0.5$", decay), ("rise $\\lambda=0.7$", rise),
+                 ("steps", steps)]:
+    axes[0].step(t, [p.factor(k) for k in t], where="post", label=label)
+axes[0].set(xlabel="time step", ylabel="factor", title="Profiles")
+axes[0].legend(frameon=False)
+axes[1].step(constant_run.times, constant_run["Overload"], where="post", label="constant")
+axes[1].step(decay_run.times, decay_run["Overload"], where="post", label="decaying spike influence")
+axes[1].set(xlabel="time step", ylabel="P(Overload)", title="Effect on Overload")
+axes[1].legend(frameon=False, loc="center right")
+fig.tight_layout()
+fig.savefig("figures/fig_timevarying.png", dpi=200)
+\end{lstlisting}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.95\linewidth]{fig_timevarying.png}
+  \caption{Left: three influence profiles. Right: overload in the incident model with a constant and with a decaying
+  traffic-spike influence.}
+  \label{fig:timevarying}
+\end{figure}
+
+\begin{callout}{An idle system stays idle --- when profiles are constant}
+The resting state before $t=0$ is computed once, with every action off and every profile at its $t=0$ factor. If an arc has
+a non-constant profile \emph{and} its strength is active while nothing is happening, the child keeps moving as $\varphi(t)$
+changes, even though no action fires. Two cases:
+\begin{itemize}
+  \item $g\neq0$: the effect of the parent being false is present from the start, and $\varphi$ fades it as well;
+  \item $h\neq0$ from a parent whose resting probability is above $0$ (any event parent, or an action with
+        $p_\mathrm{off}>0$).
+\end{itemize}
+This is what the model says, not a numerical artefact: a fading influence lets the child relax toward its baseline. But it
+means ``the network is at rest'' is no longer true, and it is easy to overlook. \emph{Check:} simulate with all actions
+switched off and confirm the trajectories are flat; if they are not, decide whether the fading is intended.
+Appendix~\ref{app:yaml} gives a small YAML case: a root event \code{Monitoring\_ok} (resting probability $0.8$,
+$h=-0.4$, $g=+0.3$) with \code{ExponentialDecay(0.3)} makes \code{Outage} fall from $0.091$ to $0.055$ over seven idle steps,
+while the same model with a constant profile stays at $0.091$.
+\end{callout}
+
+\subsection{Custom profiles}
+
+Any function of the integer time can be used. A custom profile cannot be written to a file, so it is attached in code.
+
+\begin{lstlisting}[style=pycode]
+from tincast import CustomProfile
+
+# the spike matters less outside "business hours" (t mod 24 in 8..17)
+business_hours = CustomProfile(lambda t: 1.0 if (t % 24) in range(8, 18) else 0.2)
+
+tin_bh = TIN()                              # custom profiles are attached in code
+for node in tin:
+    if node.is_action:
+        tin_bh.add_action(node.name, node.schedule, node.p_on, node.p_off)
+    else:
+        tin_bh.add_event(node.name, node.baseline, node.persistence)
+for a in tin.arcs:
+    prof = business_hours if a.parent == "Traffic_spike" else None
+    tin_bh.connect(a.parent, a.child, a.h, a.g, a.delay, prof)
+print(Simulator(tin_bh).run(12)["Overload"].round(3))
+try:
+    tin_bh.to_dict()
+except ModelError as exc:
+    print("ModelError:", exc)
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+[0.1   0.1   0.226 0.226 0.226 0.047 0.047 0.04  0.04  0.04  0.04  0.04
+ 0.04 ]
+ModelError: CustomProfile cannot be serialised
+\end{lstlisting}
+
+\begin{callout}{Points to watch}
+(i) The factor is applied to \emph{both} $h$ and $g$ of the arc. (ii) The time passed to the profile is the evaluation time
+of the \emph{child}, not the time at which the parent changed; if you want the decay to start when an action starts,
+set \code{start} accordingly. (iii) Strengths after modulation must remain within $[-1,1]$; a custom profile that pushes
+them outside raises \code{ModelError}.
+\end{callout}
+
+% =====================================================================
+\section{Persistence}
+% =====================================================================
+
+By default a node forgets: when its causes disappear, its probability returns to what its parents dictate. Real incidents
+often \emph{stay open} until something resolves them. Persistence models that inertia
+(Section~\ref{sec:persistence-theory}). It is set per node, either as a single retention probability or as a
+\code{Persistence(on, off)} pair.
+
+\begin{lstlisting}[style=pycode]
+from tincast import Persistence
+
+def with_persistence(p):
+    d = tin.to_dict()
+    for n in d["nodes"]:
+        if n["name"] == "Outage":
+            n["persistence"] = p.to_obj()
+    return TIN.from_dict(d)
+
+plain = Simulator(tin).run(14)["Outage"]
+sticky = Simulator(with_persistence(Persistence.symmetric(0.7))).run(14)["Outage"]
+sticky_on = Simulator(with_persistence(Persistence(on=0.9, off=0.5))).run(14)["Outage"]
+print("memoryless:", plain.round(3))
+print("rho = 0.7: ", sticky.round(3))
+print("on=.9,off=.5:", sticky_on.round(3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+memoryless: [0.126 0.126 0.126 0.605 0.605 0.605 0.297 0.297 0.08  0.08  0.08  0.08
+ 0.08  0.08  0.08 ]
+rho = 0.7:  [0.126 0.126 0.126 0.27  0.37  0.441 0.398 0.367 0.281 0.221 0.179 0.149
+ 0.129 0.114 0.104]
+on=.9,off=.5: [0.419 0.419 0.419 0.578 0.683 0.752 0.736 0.723 0.668 0.62  0.578 0.542
+ 0.51  0.483 0.46 ]
+\end{lstlisting}
+
+\begin{lstlisting}[style=pycode]
+fig, ax = plt.subplots(figsize=(6.4, 3.6))
+for label, series in [("memoryless", plain), ("symmetric $\\rho=0.7$", sticky),
+                      ("asymmetric (on=0.9, off=0.5)", sticky_on)]:
+    ax.step(range(15), series, where="post", label=label)
+ax.set(xlabel="time step", ylabel="P(Outage)")
+ax.legend(frameon=False, loc="upper center", bbox_to_anchor=(0.5, -0.2), ncol=3, fontsize=8)
+ax.grid(alpha=0.3)
+fig.tight_layout(); fig.savefig("figures/fig_persistence.png", dpi=200)
+\end{lstlisting}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.7\linewidth]{fig_persistence.png}
+  \caption{Probability of an outage under different persistence settings.}
+  \label{fig:persistence}
+\end{figure}
+
+With $\rho=0.7$ the outage rises more slowly and decays gradually after the cause stops (compare the memoryless curve,
+which returns immediately). The last curve uses asymmetric persistence.
+
+\begin{callout}{Calibrating persistence}
+With symmetric persistence the resting probability is unchanged. With \emph{asymmetric} persistence it is not: a node that
+retains ``true'' much more than ``false'' rests at a higher probability, here $0.419$ instead of $0.126$. The library
+starts every persistent node at that rest value so that an idle system stays idle (provided the profiles are constant,
+Section~\ref{sec:tv}), but you should adjust the baseline if
+the resting level looks wrong. Setting $\rho_\mathrm{on}=1$ with $\rho_\mathrm{off}<1$ makes ``true'' absorbing: any
+non-zero chance of becoming true eventually leads to certainty.
+\end{callout}
+
+% =====================================================================
+\section{Evidence and belief revision}
+% =====================================================================
+
+\subsection{Posterior probabilities}
+
+\code{ExactInference(tin, steps)} unrolls the network over $t=0,\dots,\code{steps}$ and answers queries exactly.
+\code{posterior(observations, nodes=None)} takes a list of hard observations, each as an
+\code{Observation(node, t, value)} or a plain tuple \code{(node, t, value)}, and returns a \code{Posterior}: the
+same shape as a simulation result, plus \texttt{evidence\_likelihood}, the probability of the observations under the model.
+
+\begin{lstlisting}[style=pycode]
+from tincast import ExactInference
+
+engine = ExactInference(tin, steps=12)
+prior = engine.posterior()                                   # no observations
+post = engine.posterior([("Escalation", 8, True)])           # we saw an escalation at t=8
+print("P(evidence) =", round(post.evidence_likelihood, 4))
+for name, t in [("Overload", 5), ("Outage", 6), ("Outage", 7), ("Overload", 3), ("Escalation", 9)]:
+    print(f"{name:10s} t={t:2d}  prior={prior.at(name, t):.3f}  posterior={post.at(name, t):.3f}")
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+P(evidence) = 0.2871
+Overload   t= 5  prior=0.325  posterior=0.691
+Outage     t= 6  prior=0.297  posterior=0.755
+Outage     t= 7  prior=0.297  posterior=0.297
+Overload   t= 3  prior=0.730  posterior=0.730
+Escalation t= 9  prior=0.287  posterior=0.287
+\end{lstlisting}
+
+Observing the escalation at $t=8$ raises the belief in the outage at $t=6$ and the overload at $t=5$, and leaves the
+other time steps unchanged. The reason is the delays: the escalation at $t=8$ depends on the outage at $t=6$ (delay $2$),
+which depends on the overload at $t=5$ (delay $1$), which depends on actions that are known. Slices that are not on this
+causal chain carry no information about the observation. The evidence likelihood, $0.2871$, equals the prior probability
+that the escalation is true at $t=8$.
+
+\begin{callout}{If the posterior equals the prior}
+This is the most common surprise. In a memoryless TIN each time step of a node is a separate variable, so an observation
+at time $t$ only informs the slices linked to it through delays. Check which slices lie on the causal path, or add
+persistence (below).
+\end{callout}
+
+\begin{lstlisting}[style=pycode]
+import numpy as np
+fig, axes = plt.subplots(1, 3, figsize=(10, 3.2), sharey=True)
+for ax, name in zip(axes, ["Overload", "Outage", "Escalation"]):
+    ax.step(prior.times, prior[name], where="post", label="prior")
+    ax.step(post.times, post[name], where="post", label="posterior")
+    ax.axvline(8, color="grey", lw=0.8, ls=":")
+    ax.set(title=name, xlabel="time step")
+axes[0].set_ylabel("probability"); axes[0].legend(frameon=False)
+fig.tight_layout(); fig.savefig("figures/fig_evidence.png", dpi=200)
+\end{lstlisting}
+
+\begin{figure}[ht]
+  \centering
+  \includegraphics[width=0.98\linewidth]{fig_evidence.png}
+  \caption{Prior and posterior probabilities after observing an escalation at $t=8$ (dotted line).}
+  \label{fig:evidence}
+\end{figure}
+
+\subsection{Several observations and negative evidence}
+
+\begin{lstlisting}[style=pycode]
+post2 = engine.posterior([("Escalation", 8, True), ("Outage", 5, False)])
+print("P(evidence) =", round(post2.evidence_likelihood, 4))
+print("Outage t=5:", post2.at("Outage", 5), " Overload t=4:", round(post2.at("Overload", 4), 3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+P(evidence) = 0.1135
+Outage t=5: 0.0  Overload t=4: 0.351
+\end{lstlisting}
+
+Observed nodes are pinned to $0$ or $1$ at the observed step; other slices are revised accordingly. Here the outage is
+observed absent at $t=5$, which makes the overload at $t=4$ much less likely ($0.73\to0.351$).
+
+\subsection{Errors}
+
+\begin{lstlisting}[style=pycode]
+from tincast import EvidenceError, ImpossibleEvidenceError
+
+for obs in ([("Nope", 1, True)], [("Outage", 99, True)], [("Outage", 3, True), ("Outage", 3, False)]):
+    try:
+        engine.posterior(obs)
+    except (EvidenceError, ImpossibleEvidenceError) as exc:
+        print(type(exc).__name__ + ":", exc)
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+EvidenceError: unknown node 'Nope'
+EvidenceError: observation time 99 outside 0..12
+ImpossibleEvidenceError: contradictory observations of Outage at t=3
+\end{lstlisting}
+
+Observations with probability zero under the model raise \code{ImpossibleEvidenceError}; unknown nodes or times outside
+\code{0..steps} raise \code{EvidenceError}.
+
+\subsection{Evidence with persistence}
+
+In a persistent node, neighbouring time steps are linked, so an observation spreads to both sides.
+
+\begin{lstlisting}[style=pycode]
+def persistent_model(rho):
+    d = tin.to_dict()
+    for n in d["nodes"]:
+        if n["name"] == "Outage":
+            n["persistence"] = rho
+    return TIN.from_dict(d)
+
+for rho in (0.0, 0.7):
+    e = ExactInference(persistent_model(rho), steps=12)
+    p0, p1 = e.posterior(), e.posterior([("Outage", 6, True)])
+    print(f"rho={rho}:", [round(p1.at("Outage", t) - p0.at("Outage", t), 3) for t in (4, 5, 6, 7, 8)])
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+rho=0.0: [0.0, 0.0, 0.703, 0.0, 0.0]
+rho=0.7: [0.287, 0.434, 0.602, 0.422, 0.295]
+\end{lstlisting}
+
+The numbers are the change in the posterior of \code{Outage} at $t=4,\dots,8$ after observing it true at $t=6$. Without
+persistence only $t=6$ changes; with $\rho=0.7$ the belief changes on both sides and fades with distance.
+
+\subsection{Notes on evidence}
+
+\begin{itemize}
+  \item Observations are \emph{hard}: the node is observed true or false at a single step. To express that a node was true
+        over an interval, provide one observation per step.
+  \item Evidence on an action node is allowed, but actions are independent per step, so it only affects that step.
+  \item The likelihood of the evidence can be compared between alternative models as a rough diagnostic, but remember that
+        CAST outputs are not calibrated probabilities (Section~\ref{sec:caveats}).
+\end{itemize}
+
+% =====================================================================
+\section{Forward simulation versus exact inference}
+% =====================================================================
+
+The simulator treats the parents of a node as independent. That is wrong when two parents share a stochastic cause.
+
+\begin{lstlisting}[style=pycode]
+shared = TIN()
+shared.add_event("Power_failure", baseline=0.2)
+shared.add_event("Service_A", baseline=0.05)
+shared.add_event("Service_B", baseline=0.05)
+shared.add_event("Platform_down", baseline=0.02)
+shared.connect("Power_failure", "Service_A", h=0.9)
+shared.connect("Power_failure", "Service_B", h=0.9)
+shared.connect("Service_A", "Platform_down", h=0.8)
+shared.connect("Service_B", "Platform_down", h=0.8)
+
+fwd = Simulator(shared).run(1).at("Platform_down", 1)
+exact = ExactInference(shared, steps=1).posterior().at("Platform_down", 1)
+print(f"forward (independent parents): {fwd:.4f}")
+print(f"exact (shared ancestor):       {exact:.4f}")
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+forward (independent parents): 0.3359
+exact (shared ancestor):       0.2625
+\end{lstlisting}
+
+Both services fail together when the power fails, so the platform failure is less likely than if the two services failed
+independently, and the forward value is too high. Table~\ref{tab:engines} summarises when to use which engine.
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{6.4cm}>{\raggedright\arraybackslash}p{3.6cm}>{\raggedright\arraybackslash}p{4.0cm}@{}}
+\toprule
+Situation & \code{Simulator} & \code{ExactInference}\\
+\midrule
+Tree-like network (no shared stochastic ancestors) & exact & exact\\
+Shared stochastic ancestors & approximate & exact\\
+Asymmetric persistence with uncertain parents & approximate & exact\\
+Evidence needed & not supported & supported\\
+Very large networks & fast & may be expensive\\
+\bottomrule
+\end{tabular}
+\caption{Choosing an engine.}
+\label{tab:engines}
+\end{table}
+
+\noindent Actions are deterministic or independent, so they never create the correlations that break the simulator.
+In the incident model the two engines therefore agree. A good habit is to run both on a new model and to investigate
+any difference larger than rounding.
+
+% =====================================================================
+\section{Files and the command line}\label{sec:files}
+% =====================================================================
+
+\subsection{The dictionary form}
+
+\texttt{tin.to\_dict()} and \texttt{TIN.from\_dict(spec)} convert between a network and a plain dictionary of nodes, actions and
+arcs. This form is stable, readable, and the natural way to \emph{edit} a model, since nodes and arcs are immutable.
+
+\begin{lstlisting}[style=pycode]
+import json
+d = tin.to_dict()
+print(json.dumps(d["arcs"][0]))
+print(json.dumps(d["nodes"][0]))
+print(json.dumps(d["actions"][0]))
+tin.save("incident.json")
+tin.save("incident.yaml")
+print(TIN.load("incident.yaml").to_dict() == tin.to_dict())
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+{"parent": "Traffic_spike", "child": "Overload", "h": 0.7, "g": 0.0, "delay": 1}
+{"name": "Overload", "baseline": 0.1}
+{"name": "Traffic_spike", "schedule": [[1, 6]], "p_on": 1.0, "p_off": 0.0}
+True
+\end{lstlisting}
+
+The schema, in words:
+\begin{itemize}
+  \item \code{nodes}: a list of \texttt{\{name, baseline, persistence\}}; \code{persistence} is optional and is either a number
+        or \texttt{\{on, off\}}.
+  \item \code{actions}: a list of \texttt{\{name, schedule, p\_on, p\_off\}}, with \code{schedule} a list of
+        \code{[start, end]} pairs and \code{null} meaning forever.
+  \item \code{arcs}: a list of \texttt{\{parent, child, h, g, delay, profile\}}; \code{g}, \code{delay} and \code{profile} are
+        optional. A profile is \texttt{\{"type": "exponential\_decay", "rate": 0.2, "start": 0\}} and similarly for
+        \texttt{saturating\_rise} and \code{piecewise}.
+\end{itemize}
+Appendix~\ref{app:json} shows the complete file for the running example, Appendix~\ref{app:yaml} a second case in
+YAML, and Appendix~\ref{app:gcases} a catalogue of $g$ cases (also YAML). JSON files are always supported; YAML files need \code{pyyaml}. Both forms use the same schema, so a model can be
+converted by loading it from one and saving it to the other.
+
+\subsection{Command line}
+
+The package can be run as a module. Without observations it simulates; with \code{--observe} it computes posteriors.
+Observations are written \code{NODE@T=1} or \code{NODE@T=0}, and the option can be repeated.
+
+\begin{lstlisting}[style=shell]
+$ python -m tincast incident.json --steps 6 --nodes Overload Outage
+t,Overload,Outage,Escalation,Traffic_spike,Failover
+0,0.100000,0.126000,0.179380,0.000000,0.000000
+1,0.100000,0.126000,0.179380,1.000000,0.000000
+2,0.730000,0.126000,0.179380,1.000000,0.000000
+3,0.730000,0.604800,0.179380,1.000000,1.000000
+4,0.730000,0.604800,0.179380,1.000000,1.000000
+5,0.325000,0.604800,0.481024,1.000000,1.000000
+6,0.325000,0.297000,0.481024,0.000000,1.000000
+\end{lstlisting}
+\begin{lstlisting}[style=shell]
+$ python -m tincast incident.json --steps 6 --observe Outage@4=1 --nodes Overload Outage
+t,Overload,Outage
+0,0.100000,0.126000
+1,0.100000,0.126000
+2,0.730000,0.126000
+3,0.977679,0.604800
+4,0.730000,1.000000
+5,0.325000,0.604800
+6,0.325000,0.297000
+# P(observations) = 0.604800
+\end{lstlisting}
+
+The first lines show the CSV header and rows; the evidence likelihood goes to standard error. Column order follows the
+order of the file, where events precede actions. Other options: \code{--nodes} to restrict the output, \code{--csv FILE}
+and \code{--plot FILE} to write results, and \code{--max-parents N} for the enumeration limit. The exit status is $0$ on
+success and $2$ on a model or evidence error.
+
+
+\subsection{Structure diagrams: Mermaid and draw.io}\label{sec:diagrams}
+
+The network structure can be exported as a Mermaid flowchart (text, for Markdown pages and wikis) or as a draw.io
+file (editable in diagrams.net). Both show nodes, arc strengths and delays, not probabilities over time.
+
+\begin{lstlisting}[style=pycode]
+from tincast import TIN, MermaidExporter, DrawioExporter
+
+tin = TIN.load("incident.json")
+MermaidExporter(direction="LR").save(tin, "incident.mmd")   # or .md for a fenced block
+DrawioExporter(direction="TB").save(tin, "incident.drawio")
+print(MermaidExporter().render(tin))                        # source as a string
+\end{lstlisting}
+
+The same from the shell, without running any simulation:
+
+\begin{lstlisting}[style=shell]
+python -m tincast incident.json --diagram-only --mermaid incident.mmd --drawio incident.drawio --direction LR
+\end{lstlisting}
+
+Conventions: actions are blue rounded boxes and events green; a positive arc ends in an arrowhead and is green, a
+negative arc ends in a circle and is red, and an inert arc ($h=g=0$) is grey and dotted. Arc labels give $h$, then $g$
+if non-zero, the delay \code{d} if positive, and the profile name if the influence varies in time. Event nodes show the
+baseline and any persistence; actions show their schedule. Options: \code{direction} (\code{LR}, \code{TB}, \code{RL},
+\code{BT}), \texttt{show\_baseline}, \texttt{show\_schedule} and \texttt{include\_inert}. The draw.io layout places each node in
+a layer given by its longest path from a source; arcs that close a feedback loop are ignored for this purpose. Figure~\ref{fig:structure}
+shows the Mermaid output for the running example.
+
+\begin{figure}[ht]
+\centering
+\includegraphics[width=\linewidth]{fig_structure.png}
+\caption{Mermaid export of the incident model (rendered with \code{mmdc}).}\label{fig:structure}
+\end{figure}
+
+The draw.io file is plain uncompressed XML. Its structure was checked programmatically, but it was not opened in
+draw.io in this environment; the layout may need minor manual adjustment, especially for large networks.
+
+% =====================================================================
+\section{Extending the library}
+% =====================================================================
+
+\subsection{A custom aggregation rule}
+
+The aggregation rule is a strategy object. Subclass \code{Aggregator} and pass an instance to \code{Simulator} or
+\code{ExactInference}. The example is a noisy-OR that ignores inhibiting strengths, which makes the failover useless:
+
+\begin{lstlisting}[style=pycode]
+from tincast import Aggregator
+
+class NoisyOr(Aggregator):
+    """Only promoting strengths count; they combine like a noisy-OR with the baseline."""
+    def __call__(self, baseline, strengths):
+        p = 1.0 - baseline
+        for c in strengths:
+            if c > 0:
+                p *= 1.0 - c
+        return 1.0 - p
+
+cast_run = Simulator(tin).run(8)["Overload"]
+nor_run = Simulator(tin, aggregator=NoisyOr()).run(8)["Overload"]
+print("CAST:     ", cast_run.round(3))
+print("Noisy-OR: ", nor_run.round(3))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+CAST:      [0.1   0.1   0.73  0.73  0.73  0.325 0.325 0.04  0.04 ]
+Noisy-OR:  [0.1  0.1  0.73 0.73 0.73 0.73 0.73 0.1  0.1 ]
+\end{lstlisting}
+
+An aggregator must be a pure function of the baseline and the strengths, and must return a probability in $[0,1]$. Both
+engines use it for every parent-state combination, so one subclass changes both consistently. This is the extension point
+if you want to test the alternative rules discussed in the literature (Section~\ref{sec:caveats}).
+
+\subsection{Custom profiles}
+
+Subclass \code{InfluenceProfile} (implement \code{factor(t)}, and \texttt{to\_dict} if it should be saved) or use
+\code{CustomProfile(func)} as in Section~\ref{sec:tv}.
+
+% =====================================================================
+\section{Analysis workflows}\label{sec:sensitivity}
+% =====================================================================
+
+\subsection{Sensitivity sweeps}
+
+Models are cheap to evaluate, so parameter sweeps are plain Python loops. The helper \texttt{build\_incident} from the delay
+example makes the start time of the failover a parameter. The table reports the total expected outage (the sum of the
+outage probabilities over the horizon, a rough ``expected outage-steps'') and the escalation probability at $t=10$.
+
+\begin{lstlisting}[style=pycode]
+print("failover start  outage-steps  P(Escalation, t=10)")
+for start in range(1, 9):
+    r = Simulator(build_incident(failover_start=start)).run(14)
+    print(f"{start:14d}  {r['Outage'].sum():12.3f}  {r.at('Escalation', 10):19.3f}")
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+failover start  outage-steps  P(Escalation, t=10)
+             1         2.734                0.151
+             2         3.041                0.151
+             3         3.349                0.151
+             4         3.657                0.151
+             5         3.965                0.151
+             6         4.010                0.179
+             7         4.056                0.179
+             8         4.102                0.179
+\end{lstlisting}
+
+Starting the failover earlier shortens the expected outage, and the effect on escalation at $t=10$ is a step: it
+disappears when the failover starts after $t=5$ (its effect then arrives too late to change the outage that causes the
+escalation).
+
+\subsection{Comparing courses of action}
+
+A course of action is a choice of schedules for the action nodes. Build one model per alternative (with a factory
+function as above), simulate each, and compare a target quantity: a probability at a given time, a maximum, or a sum over
+time. To explain the difference, plot the target node for the alternatives on one axis, as in
+Figure~\ref{fig:timevarying}.
+
+\subsection{Reading results as arrays}
+
+Results are numpy-backed, so all array tools apply.
+
+\begin{lstlisting}[style=pycode]
+print(type(res).__name__, res.values.shape)
+print(res.names)
+print(list(res.as_dict())[:2])
+print(type(post).__name__, round(post.evidence_likelihood, 4))
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+SimulationResult (13, 5)
+('Traffic_spike', 'Failover', 'Overload', 'Outage', 'Escalation')
+['Traffic_spike', 'Failover']
+Posterior 0.2871
+\end{lstlisting}
+
+\code{res.values} has shape (steps+1, number of nodes); \code{res.times} and \code{res.names} label the axes;
+\code{res["Node"]} is a column view; \code{res.at("Node", t)} is a float; \texttt{res.as\_dict()} maps names to columns;
+\texttt{res.to\_csv(precision)} returns text. A \code{SimulationResult} also has \code{initial}, and a \code{Posterior} has
+\texttt{evidence\_likelihood}.
+
+% =====================================================================
+\section{Performance and limits}\label{sec:perf}
+% =====================================================================
+
+Two quantities drive the cost. First, every node enumerates $2^n$ parent-state combinations for its table, where $n$ is
+its number of influencing parents; the \texttt{max\_parents} argument (default $16$) makes the library refuse larger nodes with
+\code{IntractableError} rather than exhaust memory. Second, exact inference eliminates variables of the unrolled network;
+its cost depends on how many variables interact, which grows with delays and with persistence.
+
+\begin{lstlisting}[style=pycode]
+import random, time
+
+def random_net(layers, width, seed=0):
+    r = random.Random(seed)
+    m = TIN()
+    m.add_action("act", [(2, None)])
+    prev = ["act"]
+    for layer in range(layers):
+        cur = []
+        for w in range(width):
+            name = f"n{layer}_{w}"
+            m.add_event(name, r.uniform(0.1, 0.5))
+            cur.append(name)
+            for p in r.sample(prev, min(len(prev), 2)):
+                m.connect(p, name, r.uniform(-0.8, 0.8), r.uniform(-0.3, 0.3), r.randint(1, 3))
+        prev = cur
+    return m, prev[-1]
+
+for layers, width, T in [(3, 3, 20), (5, 5, 30), (6, 6, 40)]:
+    m, last = random_net(layers, width)
+    t0 = time.perf_counter()
+    ExactInference(m, T).posterior([(last, T, True)], nodes=["n0_0"])
+    print(f"{len(m):3d} nodes, T={T}: {time.perf_counter() - t0:.2f} s")
+\end{lstlisting}
+\begin{lstlisting}[style=pyout]
+ 10 nodes, T=20: 0.01 s
+ 26 nodes, T=30: 0.08 s
+ 37 nodes, T=40: 0.32 s
+\end{lstlisting}
+
+These timings are from random layered networks with at most two parents per node and delays between $1$ and $3$, on the
+machine used for this document; they indicate scale, not a guarantee. Dense graphs, many parents or long delays make
+exact inference more expensive. If that happens: reduce the number of influencing parents (merge causes), shorten the
+horizon, restrict the query with the \code{nodes} argument, or fall back to the simulator for the forward question.
+
+% =====================================================================
+\section{Troubleshooting}
+% =====================================================================
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{5.2cm}>{\raggedright\arraybackslash}p{5.1cm}@{}}
+\toprule
+Symptom & Likely cause & What to do\\
+\midrule
+Posterior equals prior for most nodes & Observation is not on the delayed causal path of those slices; no persistence
+ & Check which slices are linked by delays; add persistence if state should carry over\\
+A node does not start at its baseline & Baseline is the probability in isolation; parents (and persistence) shift the resting value
+ & Print \code{res.initial}; adjust the baseline if needed\\
+Latching or asymmetric node drifts to high probability & $\rho_\mathrm{on}\gg\rho_\mathrm{off}$ makes ``true'' nearly absorbing
+ & Lower the baseline or $\rho_\mathrm{on}$; use symmetric persistence\\
+\code{CycleError} & A cycle with only zero-delay arcs & Give at least one arc in the loop a delay $\ge1$\\
+\code{ModelError} on a strength & Value outside $[-1,1]$, or a custom profile that overshoots & Rescale; check profile outputs\\
+\code{IntractableError} & More influencing parents than \texttt{max\_parents} & Merge causes or raise the limit knowingly\\
+\code{ImpossibleEvidenceError} & Observations contradict each other or the model (for example deterministic strengths) & Relax $\pm1$ strengths or revise the observations\\
+Simulator and exact inference differ & Shared stochastic ancestors, or asymmetric persistence & Trust \code{ExactInference}; see Table~\ref{tab:engines}\\
+Idle network (all actions off) changes over time & A non-constant profile on an arc that is active at rest ($g\neq0$, or $h$ from a parent with non-zero resting probability) & Make the profile constant, set $g=0$, or accept the fading knowingly (Section~\ref{sec:tv})\\
+YAML load fails & \code{pyyaml} not installed & Install it, or use JSON\\
+\bottomrule
+\end{tabular}
+\caption{Common problems.}
+\label{tab:trouble}
+\end{table}
+
+% =====================================================================
+\section{Testing and validating your own models}
+% =====================================================================
+
+The library ships with a test suite (\code{pytest}) that checks, among other things: the published aggregation examples;
+the neutrality of zero strengths and the order-independence of the rule; delays against hand calculations; the closed form
+of exponential decay; the persistence recursion and the rest property; exact inference against brute-force enumeration of
+a small joint distribution; and agreement of the two engines wherever theory says they must agree.
+
+For your own model a useful validation routine is:
+\begin{enumerate}
+  \item Compute two or three probabilities by hand, as in Section~\ref{sec:readnumbers}, and compare.
+  \item Run both engines without evidence and investigate any difference.
+  \item Set a strength to $0$ and verify that the child returns to the value it has without that arc.
+  \item Sweep each strength and delay and check that the outputs move in the expected direction.
+  \item Where possible, reproduce a published network and compare against the published results, remembering that the
+        original tools may make different modelling choices (Table~\ref{tab:choices}).
+\end{enumerate}
+
+\begin{callout}{Before sharing results}
+Models of this kind encode expert judgement and several modelling choices. If an analysis is intended for use outside
+your team, for example in a client deliverable, have it reviewed and validated first, and state the assumptions
+listed in Section~\ref{sec:tincast}.
+\end{callout}
+
+% =====================================================================
+\appendix
+\section{API quick reference}
+% =====================================================================
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{4.4cm}>{\raggedright\arraybackslash}p{10.4cm}@{}}
+\toprule
+Object & Main members\\
+\midrule
+\code{TIN()} & \texttt{add\_event(name, baseline, persistence)}, \texttt{add\_action(name, schedule, p\_on, p\_off)},
+ \code{connect(parent, child, h, g, delay, profile)}, \code{names}, \code{nodes}, \code{arcs}, \code{incoming}, \code{influencing},
+ \texttt{is\_static\_root}, \texttt{topological\_order}, \code{validate}, \texttt{from\_dict}, \texttt{to\_dict}, \code{load}, \code{save}\\
+\code{Interval(start, end)} & half-open time interval; \code{contains(t)}\\
+\code{Persistence(on, off)} & \code{symmetric(rho)}, \code{blend(prev, fresh)}, \texttt{steady\_state(fresh)}, \texttt{is\_memoryless}\\
+\code{Arc} & \code{parent}, \code{child}, \code{h}, \code{g}, \code{delay}, \code{profile}, \code{strength(state, t)}, \texttt{is\_inert}\\
+Profiles & \code{ConstantProfile}, \code{ExponentialDecay(rate, start)}, \code{SaturatingRise(rate, start)},
+ \code{PiecewiseConstant(steps, before)}, \code{CustomProfile(func)}\\
+\code{CastAggregator()} & \texttt{\_\_call\_\_(baseline, strengths)}, \texttt{net\_influence(strengths)}; base class \code{Aggregator}\\
+\code{Mechanism(tin, node, aggregator)} & \code{arcs}, \code{table(t)}, \texttt{marginal(parent\_probs, t)}\\
+\texttt{Simulator(tin, aggregator, max\_parents)} & \code{run(steps)}, \texttt{initial\_state()}; shortcut \code{simulate(tin, steps)}\\
+\code{ExactInference(tin, steps)} & \code{posterior(observations, nodes)}; \code{Observation(node, t, value)}\\
+Results & \code{Trajectory}: \code{times}, \code{names}, \code{values}, \code{[name]}, \code{at}, \texttt{as\_dict}, \texttt{to\_csv};
+ \code{SimulationResult.initial}; \texttt{Posterior.evidence\_likelihood}\\
+\texttt{plot\_trajectory(result, path, nodes, title)} & matplotlib step plot (module \code{tincast.plotting})\\
+Exceptions & \code{TINError}; \code{ModelError}, \code{CycleError}, \code{EvidenceError}, \code{ImpossibleEvidenceError},
+ \code{IntractableError}\\
+\bottomrule
+\end{tabular}
+\caption{Public API at a glance.}
+\end{table}
+
+% =====================================================================
+\section{The running example as a JSON file}\label{app:json}
+% =====================================================================
+
+\begin{lstlisting}[style=plain]
+{
+  "nodes": [
+    {"name": "Overload", "baseline": 0.1},
+    {"name": "Outage", "baseline": 0.05},
+    {"name": "Escalation", "baseline": 0.1}
+  ],
+  "actions": [
+    {"name": "Traffic_spike", "schedule": [[1, 6]], "p_on": 1.0, "p_off": 0.0},
+    {"name": "Failover", "schedule": [[3, null]], "p_on": 1.0, "p_off": 0.0}
+  ],
+  "arcs": [
+    {"parent": "Traffic_spike", "child": "Overload", "h": 0.7, "g": 0.0, "delay": 1},
+    {"parent": "Failover", "child": "Overload", "h": -0.6, "g": 0.0, "delay": 2},
+    {"parent": "Overload", "child": "Outage", "h": 0.8, "g": 0.0, "delay": 1},
+    {"parent": "Outage", "child": "Escalation", "h": 0.7, "g": 0.0, "delay": 2}
+  ]
+}
+\end{lstlisting}
+
+% =====================================================================
+\section{A second case as a YAML file}\label{app:yaml}
+% =====================================================================
+
+The same schema in YAML (requires \code{pyyaml}). The file is \texttt{examples/example\_idle\_drift.yaml}. Run it with
+\code{python -m tincast examples/example\_idle\_drift.yaml --steps 12}. Before the action fires at $t=8$ the model is idle,
+but \code{Outage} still falls from $0.091$ at $t=0$ to $0.055$ at $t=7$, because the profile fades both $h$ and $g$ of the
+\code{Monitoring\_ok} arc (Section~\ref{sec:tv}). Delete the \code{profile} entry and the idle value stays at $0.091$.
+
+\begin{lstlisting}[style=plain]
+# Case: an influence that fades, and what it does to an idle system.
+#
+# Monitoring_ok is a root event that is healthy 80% of the time. While it is
+# healthy it lowers the outage probability (h = -0.4); while it is broken it
+# raises it (g = +0.3). Both strengths fade with ExponentialDecay, because the
+# profile multiplies h AND g. The action Traffic_spike fires at t = 8, so for
+# t < 8 nothing is "happening" -- yet Outage still moves (see the tutorial,
+# "An idle system stays idle -- when profiles are constant").
+nodes:
+  - name: Monitoring_ok
+    baseline: 0.8
+  - name: Outage
+    baseline: 0.05
+actions:
+  - name: Traffic_spike
+    schedule: [[8, 12]]        # [start, end); use [8, null] for "forever"
+arcs:
+  - parent: Traffic_spike
+    child: Outage
+    h: 0.7
+    delay: 1
+  - parent: Monitoring_ok
+    child: Outage
+    h: -0.4
+    g: 0.3
+    profile:
+      type: exponential_decay
+      rate: 0.3
+      start: 0
+\end{lstlisting}
+
+% =====================================================================
+\section{A catalogue of \texorpdfstring{$g$}{g} cases as a YAML file}\label{app:gcases}
+% =====================================================================
+
+The file \texttt{examples/example\_g\_cases.yaml}, discussed in Section~\ref{sec:gcases}. The comments explain each
+pattern.
+
+\begin{lstlisting}[style=plain]
+# Catalogue of every way the strength g can be used.
+#
+# Reminder: each arc has two strengths. h applies when the parent is TRUE, g when it
+# is FALSE (default 0 = "the parent being false has no effect"). Both are in [-1, 1];
+# a positive strength pushes the child toward 1, a negative one toward 0, by that
+# fraction of the remaining distance. With all parents' strengths picked by their
+# state, CAST turns them into P(child | parent states).
+#
+# Run it:   python -m tincast examples/example_g_cases.yaml --steps 12
+# Evidence: python -m tincast examples/example_g_cases.yaml --steps 12 --observe C_safeguard@5=1
+#
+# Part A -- ONE parent, every sign pattern of (h, g). Same parent P (true half the time)
+#           and same child baseline (0.3) throughout, so the children are comparable.
+# Part B -- TWO parents: g makes the absence of EACH parent matter ("both needed").
+# Part C -- TIME: g on an action arc, g with persistence, g with a fading profile.
+#
+# (h = 0 and g = 0 together is an inert arc: ignored by the evaluators, so no node for it.)
+
+nodes:
+  # ---- Part A ------------------------------------------------------------------------
+  - {name: P, baseline: 0.5}                 # root event: a static latent variable
+  - {name: A_h_only, baseline: 0.3}          # h > 0, g = 0     the default: only presence counts
+  - {name: B_enabler, baseline: 0.3}         # h > 0, g < 0     present promotes, absent inhibits
+  - {name: C_safeguard, baseline: 0.3}       # h < 0, g > 0     present protects, absent exposes
+  - {name: D_both_promote, baseline: 0.3}    # h > 0, g > 0     either state promotes; presence more
+  - {name: E_both_inhibit, baseline: 0.3}    # h < 0, g < 0     either state inhibits; presence more
+  - {name: F_absence_only, baseline: 0.3}    # h = 0, g > 0     only the ABSENCE of P matters
+  # ---- Part B ------------------------------------------------------------------------
+  - {name: X, baseline: 0.5}
+  - {name: Y, baseline: 0.5}
+  - {name: Either_g0, baseline: 0.3}         # g = 0 on both: one parent is enough (noisy-OR-like)
+  - {name: Both_needed, baseline: 0.3}       # g < 0 on both: each absence pulls the child down
+  # ---- Part C ------------------------------------------------------------------------
+  - {name: Service_plain, baseline: 0.3}     # action arc with g = 0
+  - {name: Service_g, baseline: 0.3}         # action arc with g < 0: "no patch" lowers the resting level
+  - name: Service_sticky                     # the same, with persistence (keeps its state 60% of the time)
+    baseline: 0.3
+    persistence: 0.6
+  - {name: G_fading, baseline: 0.3}          # same (h, g) as C_safeguard, but both fade with time
+
+actions:
+  - name: Patch
+    schedule: [[3, 8]]                       # on during t = 3..7
+
+arcs:
+  # ---- Part A: one parent, all sign patterns -----------------------------------------
+  - {parent: P, child: A_h_only,       h: 0.7}
+  - {parent: P, child: B_enabler,      h: 0.7,  g: -0.5}
+  - {parent: P, child: C_safeguard,    h: -0.5, g: 0.4}
+  - {parent: P, child: D_both_promote, h: 0.7,  g: 0.3}
+  - {parent: P, child: E_both_inhibit, h: -0.6, g: -0.3}
+  - {parent: P, child: F_absence_only, h: 0.0,  g: 0.6}
+  # ---- Part B: two parents -------------------------------------------------------------
+  - {parent: X, child: Either_g0,   h: 0.8}
+  - {parent: Y, child: Either_g0,   h: 0.8}
+  - {parent: X, child: Both_needed, h: 0.8, g: -0.8}
+  - {parent: Y, child: Both_needed, h: 0.8, g: -0.8}
+  # ---- Part C: time ----------------------------------------------------------------------
+  - {parent: Patch, child: Service_plain,  h: 0.7, delay: 1}
+  - {parent: Patch, child: Service_g,      h: 0.7, g: -0.3, delay: 1}
+  - {parent: Patch, child: Service_sticky, h: 0.7, g: -0.3, delay: 1}
+  - parent: P
+    child: G_fading
+    h: -0.5
+    g: 0.4
+    profile: {type: exponential_decay, rate: 0.3, start: 0}   # multiplies h AND g
+\end{lstlisting}
+
+\section{Notation}
+
+\begin{table}[ht]
+\centering\small
+\begin{tabular}{@{}ll@{}}
+\toprule
+Symbol & Meaning\\
+\midrule
+$b$ & baseline probability of a node\\
+$h$, $g$ & causal strengths of an arc when the parent is true / false\\
+$d$ & delay of an arc, in time steps\\
+$C_i$ & strength of parent $i$ selected for a given parent state\\
+$\PI,\NI,\AI$ & aggregated promoting, inhibiting and net influence\\
+$\varphi(t)$ & influence profile (time modulation)\\
+$\rho_\mathrm{on},\rho_\mathrm{off}$ & persistence of the true / false state\\
+$p_t,q_t$ & node probability at $t$; CAST marginal before persistence\\
+\bottomrule
+\end{tabular}
+\end{table}
+\begin{thebibliography}{99}\small
+\bibitem{Rosen96} J.~A. Rosen and W.~L. Smith. \emph{Influence net modeling with causal strengths: an evolutionary
+ approach}, 1996. \url{https://www.researchgate.net/publication/246467318_Influence_Net_Modeling_with_Causal_Strengths_An_Evolutionary_Approach}
+\bibitem{GeNIe} BayesFusion. \emph{The CAST gate} (QGeNIe documentation). The page cites Chang (1994) as the source of
+ CAST; bibliographic details of that report were not verified. \url{https://support.bayesfusion.com/docs/QGeNIe/components_cast.html}
+\bibitem{HaiderLevis08} S.~Haider and A.~H. Levis. Modeling time-varying uncertain situations using Dynamic Influence
+ Nets. \emph{Int. J. Approximate Reasoning} 49(2):488--502, 2008. doi:10.1016/j.ijar.2008.04.007.
+ \url{https://ir.iba.edu.pk/faculty-research-articles/125}
+\bibitem{Haider09} S.~Haider. From dynamic influence nets to dynamic Bayesian networks: a transformation algorithm.
+ \emph{Int. J. Intelligent Systems} 24(8):919--933, 2009. doi:10.1002/int.20367.
+ \url{https://ir.iba.edu.pk/faculty-research-articles/124}
+\bibitem{HaiderZaidi04} S.~Haider and A.~K. Zaidi. Transforming Timed Influence Nets into Time Sliced Bayesian
+ Networks. \emph{CCRTS}, 2004. \url{https://apps.dtic.mil/sti/pdfs/ADA465981.pdf}
+\bibitem{HaiderLevis04} S.~Haider and A.~H. Levis. An approximation technique for belief revision in Timed Influence
+ Nets. \emph{CCRTS}, 2004. \url{https://apps.dtic.mil/sti/tr/pdf/ADA466041.pdf}
+\bibitem{Zaidi09} A.~K. Zaidi, A.~H. Levis and P.~Papantoni-Kazakos. On extending temporal models in Timed Influence
+ Networks. \emph{14th ICCRTS}, 2009. \url{https://apps.dtic.mil/sti/pdfs/ADA503025.pdf}
+\bibitem{DSTO14} DSTO technical note (2014), critique of the CAST causal inferencing logic; the author is not named in
+ the retrieved text. \url{https://apps.dtic.mil/sti/pdfs/ADA604025.pdf}
+\bibitem{Zagorecki06} A.~Zagorecki and M.~J. Druzdzel. Probabilistic independence of causal influences. \emph{PGM}, 2006.
+ \url{https://sites.pitt.edu/~druzdzel/psfiles/pgm06a.pdf}
+\bibitem{Druzdzel08} An independence of causal interactions model for opposing influences (the DeMorgan gate),
+ \emph{PGM}, 2008; see the link for authors. \url{https://sites.pitt.edu/~druzdzel/ftp/pgm08a.pdf}
+\bibitem{Kleinberg09} S.~Kleinberg and B.~Mishra. The temporal logic of causal structures. \emph{UAI}, 2009.
+ \url{https://proceedings.mlr.press/r7/kleinberg09a.html}
+\bibitem{WagenhalsLevis} L.~W. Wagenhals and A.~H. Levis. Converting influence nets with timing information to a discrete
+ event system model (title as listed by Semantic Scholar; year not verified).
+ \url{https://www.semanticscholar.org/paper/CONVERTING-INFLUENCE-NETS-WITH-TIMING-INFORMATION-A-Wagenhals-Levis/e5b5bdbedf15046d1b5d1c866c08845a647eb90a}
+\bibitem{TheoryIN} \emph{Theory of influence networks}. J. Intelligent \& Robotic Systems (Springer); see the link for
+ authors and year. \url{https://link.springer.com/article/10.1007/s10846-010-9425-8}
+\end{thebibliography}
+
+\end{document}

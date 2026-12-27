@@ -1,0 +1,21 @@
+{
+  "nodes": [
+    {"name": "Supply_open", "baseline": 0.3, "persistence": 0.4},
+    {"name": "Morale_high", "baseline": 0.4, "persistence": {"on": 0.6, "off": 0.2}},
+    {"name": "Objective_secured", "baseline": 0.25}
+  ],
+  "actions": [
+    {"name": "Air_support", "schedule": [[2, 10]]},
+    {"name": "Disrupt_supply", "schedule": [[4, null]]}
+  ],
+  "arcs": [
+    {"parent": "Air_support", "child": "Supply_open", "h": 0.8, "delay": 1,
+     "profile": {"type": "exponential_decay", "rate": 0.15, "start": 3}},
+    {"parent": "Disrupt_supply", "child": "Supply_open", "h": -0.7, "delay": 2,
+     "profile": {"type": "saturating_rise", "rate": 0.5, "start": 4}},
+    {"parent": "Supply_open", "child": "Morale_high", "h": 0.5, "g": -0.2, "delay": 2},
+    {"parent": "Morale_high", "child": "Objective_secured", "h": 0.6, "delay": 2},
+    {"parent": "Air_support", "child": "Objective_secured", "h": 0.4, "delay": 1,
+     "profile": {"type": "piecewise", "steps": [[8, 0.0]]}}
+  ]
+}

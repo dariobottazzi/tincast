@@ -1,0 +1,18 @@
+flowchart LR
+    n0("Overload<br/>b=0.1")
+    n1("Outage<br/>b=0.05")
+    n2("Escalation<br/>b=0.1")
+    n3(["Traffic_spike<br/>on: 1-6"])
+    n4(["Failover<br/>on: 3-inf"])
+    n3 -->|"h=+0.7, d=1"| n0
+    n4 --o|"h=-0.6, d=2"| n0
+    n0 -->|"h=+0.8, d=1"| n1
+    n1 -->|"h=+0.7, d=2"| n2
+    classDef action fill:#dae8fc,stroke:#6c8ebf
+    classDef event fill:#d5e8d4,stroke:#82b366
+    class n3,n4 action
+    class n0,n1,n2 event
+    linkStyle 0 stroke:#2e7d32,stroke-width:2px
+    linkStyle 1 stroke:#c62828,stroke-width:2px
+    linkStyle 2 stroke:#2e7d32,stroke-width:2px
+    linkStyle 3 stroke:#2e7d32,stroke-width:2px

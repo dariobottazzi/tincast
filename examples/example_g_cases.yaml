@@ -1,0 +1,66 @@
+# Catalogue of every way the strength g can be used.
+#
+# Reminder: each arc has two strengths. h applies when the parent is TRUE, g when it
+# is FALSE (default 0 = "the parent being false has no effect"). Both are in [-1, 1];
+# a positive strength pushes the child toward 1, a negative one toward 0, by that
+# fraction of the remaining distance. With all parents' strengths picked by their
+# state, CAST turns them into P(child | parent states).
+#
+# Run it:   python -m tincast examples/example_g_cases.yaml --steps 12
+# Evidence: python -m tincast examples/example_g_cases.yaml --steps 12 --observe C_safeguard@5=1
+#
+# Part A -- ONE parent, every sign pattern of (h, g). Same parent P (true half the time)
+#           and same child baseline (0.3) throughout, so the children are comparable.
+# Part B -- TWO parents: g makes the absence of EACH parent matter ("both needed").
+# Part C -- TIME: g on an action arc, g with persistence, g with a fading profile.
+#
+# (h = 0 and g = 0 together is an inert arc: ignored by the evaluators, so no node for it.)
+
+nodes:
+  # ---- Part A ------------------------------------------------------------------------
+  - {name: P, baseline: 0.5}                 # root event: a static latent variable
+  - {name: A_h_only, baseline: 0.3}          # h > 0, g = 0     the default: only presence counts
+  - {name: B_enabler, baseline: 0.3}         # h > 0, g < 0     present promotes, absent inhibits
+  - {name: C_safeguard, baseline: 0.3}       # h < 0, g > 0     present protects, absent exposes
+  - {name: D_both_promote, baseline: 0.3}    # h > 0, g > 0     either state promotes; presence more
+  - {name: E_both_inhibit, baseline: 0.3}    # h < 0, g < 0     either state inhibits; presence more
+  - {name: F_absence_only, baseline: 0.3}    # h = 0, g > 0     only the ABSENCE of P matters
+  # ---- Part B ------------------------------------------------------------------------
+  - {name: X, baseline: 0.5}
+  - {name: Y, baseline: 0.5}
+  - {name: Either_g0, baseline: 0.3}         # g = 0 on both: one parent is enough (noisy-OR-like)
+  - {name: Both_needed, baseline: 0.3}       # g < 0 on both: each absence pulls the child down
+  # ---- Part C ------------------------------------------------------------------------
+  - {name: Service_plain, baseline: 0.3}     # action arc with g = 0
+  - {name: Service_g, baseline: 0.3}         # action arc with g < 0: "no patch" lowers the resting level
+  - name: Service_sticky                     # the same, with persistence (keeps its state 60% of the time)
+    baseline: 0.3
+    persistence: 0.6
+  - {name: G_fading, baseline: 0.3}          # same (h, g) as C_safeguard, but both fade with time
+
+actions:
+  - name: Patch
+    schedule: [[3, 8]]                       # on during t = 3..7
+
+arcs:
+  # ---- Part A: one parent, all sign patterns -----------------------------------------
+  - {parent: P, child: A_h_only,       h: 0.7}
+  - {parent: P, child: B_enabler,      h: 0.7,  g: -0.5}
+  - {parent: P, child: C_safeguard,    h: -0.5, g: 0.4}
+  - {parent: P, child: D_both_promote, h: 0.7,  g: 0.3}
+  - {parent: P, child: E_both_inhibit, h: -0.6, g: -0.3}
+  - {parent: P, child: F_absence_only, h: 0.0,  g: 0.6}
+  # ---- Part B: two parents -------------------------------------------------------------
+  - {parent: X, child: Either_g0,   h: 0.8}
+  - {parent: Y, child: Either_g0,   h: 0.8}
+  - {parent: X, child: Both_needed, h: 0.8, g: -0.8}
+  - {parent: Y, child: Both_needed, h: 0.8, g: -0.8}
+  # ---- Part C: time ----------------------------------------------------------------------
+  - {parent: Patch, child: Service_plain,  h: 0.7, delay: 1}
+  - {parent: Patch, child: Service_g,      h: 0.7, g: -0.3, delay: 1}
+  - {parent: Patch, child: Service_sticky, h: 0.7, g: -0.3, delay: 1}
+  - parent: P
+    child: G_fading
+    h: -0.5
+    g: 0.4
+    profile: {type: exponential_decay, rate: 0.3, start: 0}   # multiplies h AND g

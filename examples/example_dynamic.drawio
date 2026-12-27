@@ -1,0 +1,20 @@
+<mxfile host="tincast">
+  <diagram id="tin" name="Timed influence net">
+    <mxGraphModel dx="1000" dy="700" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1169" pageHeight="827" math="0" shadow="0">
+      <root>
+        <mxCell id="0"/>
+        <mxCell id="1" parent="0"/>
+        <mxCell id="n0" value="Supply_open&lt;br&gt;b=0.3&lt;br&gt;persist on=0.4 off=0.4" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1"><mxGeometry x="300" y="95" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="n1" value="Morale_high&lt;br&gt;b=0.4&lt;br&gt;persist on=0.6 off=0.2" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1"><mxGeometry x="560" y="95" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="n2" value="Objective_secured&lt;br&gt;b=0.25" style="ellipse;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1"><mxGeometry x="820" y="95" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="n3" value="Air_support&lt;br&gt;on: 2-10" style="rounded=1;arcSize=30;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1"><mxGeometry x="40" y="40" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="n4" value="Disrupt_supply&lt;br&gt;on: 4-inf" style="rounded=1;arcSize=30;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1"><mxGeometry x="40" y="150" width="140" height="60" as="geometry"/></mxCell>
+        <mxCell id="e0" value="h=+0.8, d=1, profile=ExponentialDecay" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeWidth=2;strokeColor=#2e7d32;fontColor=#2e7d32;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="n3" target="n0"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e1" value="h=-0.7, d=2, profile=SaturatingRise" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeWidth=2;strokeColor=#c62828;fontColor=#c62828;endArrow=oval;endFill=0;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="n4" target="n0"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e2" value="h=+0.5, g=-0.2, d=2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeWidth=2;strokeColor=#2e7d32;fontColor=#2e7d32;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="n0" target="n1"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e3" value="h=+0.6, d=2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeWidth=2;strokeColor=#2e7d32;fontColor=#2e7d32;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="n1" target="n2"><mxGeometry relative="1" as="geometry"/></mxCell>
+        <mxCell id="e4" value="h=+0.4, d=1, profile=PiecewiseConstant" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeWidth=2;strokeColor=#2e7d32;fontColor=#2e7d32;endArrow=block;endFill=1;labelBackgroundColor=#ffffff;" edge="1" parent="1" source="n3" target="n2"><mxGeometry relative="1" as="geometry"/></mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

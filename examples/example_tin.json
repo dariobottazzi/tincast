@@ -1,0 +1,21 @@
+{
+  "nodes": [
+    {"name": "Supply_route_open", "baseline": 0.3},
+    {"name": "Morale_high", "baseline": 0.4},
+    {"name": "Counter_attack", "baseline": 0.2},
+    {"name": "Objective_secured", "baseline": 0.25}
+  ],
+  "actions": [
+    {"name": "Air_support", "schedule": [[2, 10]]},
+    {"name": "Disrupt_supply", "schedule": [[4, null]]}
+  ],
+  "arcs": [
+    {"parent": "Air_support",       "child": "Supply_route_open", "h": 0.7,  "g": 0.0, "delay": 1},
+    {"parent": "Disrupt_supply",    "child": "Supply_route_open", "h": -0.6, "g": 0.0, "delay": 2},
+    {"parent": "Supply_route_open", "child": "Morale_high",       "h": 0.5,  "g": -0.2, "delay": 2},
+    {"parent": "Air_support",       "child": "Counter_attack",    "h": -0.4, "g": 0.0, "delay": 1},
+    {"parent": "Morale_high",       "child": "Counter_attack",    "h": 0.6,  "g": 0.0, "delay": 1},
+    {"parent": "Counter_attack",    "child": "Objective_secured", "h": 0.5,  "g": 0.0, "delay": 3},
+    {"parent": "Air_support",       "child": "Objective_secured", "h": 0.4,  "g": 0.0, "delay": 2}
+  ]
+}

@@ -1,0 +1,19 @@
+# Everything needed to use tincast, run its examples and run the test suite.
+# The source of truth is pyproject.toml; keep the two in sync.
+#
+#   pip install -r requirements.txt
+#
+# Alternatively, install the package itself with the same extras:
+#   pip install -e ".[dev]"
+
+# --- core (the only hard dependency of the library) ---------------------------------
+numpy>=1.22
+
+# --- optional features ---------------------------------------------------------------
+pyyaml          # YAML model files (examples/*.yaml); extra "yaml"
+matplotlib      # plots, tincast.plotting and docs/make_g_figures.py; extra "plot"
+
+# --- development ---------------------------------------------------------------------
+pytest          # unit tests and doctests: python -m pytest
+ruff            # lint: ruff check .
+mypy            # type check: mypy tincast

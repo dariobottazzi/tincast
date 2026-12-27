@@ -1,0 +1,29 @@
+# Case: an influence that fades, and what it does to an idle system.
+#
+# Monitoring_ok is a root event that is healthy 80% of the time. While it is
+# healthy it lowers the outage probability (h = -0.4); while it is broken it
+# raises it (g = +0.3). Both strengths fade with ExponentialDecay, because the
+# profile multiplies h AND g. The action Traffic_spike fires at t = 8, so for
+# t < 8 nothing is "happening" -- yet Outage still moves (see the tutorial,
+# "An idle system stays idle -- when profiles are constant").
+nodes:
+  - name: Monitoring_ok
+    baseline: 0.8
+  - name: Outage
+    baseline: 0.05
+actions:
+  - name: Traffic_spike
+    schedule: [[8, 12]]        # [start, end); use [8, null] for "forever"
+arcs:
+  - parent: Traffic_spike
+    child: Outage
+    h: 0.7
+    delay: 1
+  - parent: Monitoring_ok
+    child: Outage
+    h: -0.4
+    g: 0.3
+    profile:
+      type: exponential_decay
+      rate: 0.3
+      start: 0
