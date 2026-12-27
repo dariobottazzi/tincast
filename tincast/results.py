@@ -3,9 +3,18 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Dict, Tuple
+from typing import Any, ClassVar, Dict, Optional, Tuple
 
 import numpy as np
+
+
+def _number(value: float, precision: Optional[int]) -> float:
+    """Return ``value`` as a plain float, rounded to ``precision`` decimals if given."""
+    return float(value) if precision is None else round(float(value), precision)
+
+
+def _numbers(values: np.ndarray, precision: Optional[int]) -> list:
+    return [_number(v, precision) for v in values]
 
 
 @dataclass
@@ -33,6 +42,8 @@ class Trajectory:
     names: Tuple[str, ...]
     values: np.ndarray
 
+    kind: ClassVar[str] = "trajectory"
+
     def __post_init__(self) -> None:
         if self.values.shape != (len(self.times), len(self.names)):
             raise ValueError(
@@ -55,6 +66,35 @@ class Trajectory:
         """Return ``{name: series}`` for every node."""
         return {n: self[n] for n in self.names}
 
+    def to_dict(self, precision: Optional[int] = None) -> Dict[str, Any]:
+        """Return a JSON- and YAML-serialisable dictionary.
+
+        Parameters
+        ----------
+        precision : int, optional
+            Round every probability to this many decimals; ``None`` (default) keeps full precision.
+
+        Returns
+        -------
+        dict
+            ``{"kind": ..., "times": [...], "nodes": [...], "probabilities": {name: [...]}}``
+            with plain Python numbers (full precision) and one probability per time step
+            for every node. Subclasses add their own keys.
+
+        Examples
+        --------
+        >>> import numpy as np
+        >>> tr = Trajectory(np.arange(2), ("a",), np.array([[0.1], [0.30000000000000004]]))
+        >>> tr.to_dict()["probabilities"], tr.to_dict(precision=6)["probabilities"]
+        ({'a': [0.1, 0.30000000000000004]}, {'a': [0.1, 0.3]})
+        """
+        return {
+            "kind": self.kind,
+            "times": [int(t) for t in self.times],
+            "nodes": list(self.names),
+            "probabilities": {n: _numbers(self[n], precision) for n in self.names},
+        }
+
     def to_csv(self, precision: int = 6) -> str:
         """Render as CSV text with a ``t`` column followed by one column per node."""
         rows = ["t," + ",".join(self.names)]
@@ -76,6 +116,14 @@ class SimulationResult(Trajectory):
 
     initial: Dict[str, float] = field(default_factory=dict)
 
+    kind: ClassVar[str] = "simulation"
+
+    def to_dict(self, precision: Optional[int] = None) -> Dict[str, Any]:
+        """See :meth:`Trajectory.to_dict`; adds ``"initial"``, the steady state before ``t = 0``."""
+        data = super().to_dict(precision)
+        data["initial"] = {n: _number(v, precision) for n, v in self.initial.items()}
+        return data
+
 
 @dataclass
 class Posterior(Trajectory):
@@ -88,3 +136,11 @@ class Posterior(Trajectory):
     """
 
     evidence_likelihood: float = 1.0
+
+    kind: ClassVar[str] = "posterior"
+
+    def to_dict(self, precision: Optional[int] = None) -> Dict[str, Any]:
+        """See :meth:`Trajectory.to_dict`; adds ``"evidence_likelihood"``."""
+        data = super().to_dict(precision)
+        data["evidence_likelihood"] = _number(self.evidence_likelihood, precision)
+        return data

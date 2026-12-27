@@ -73,7 +73,9 @@ python -m tincast examples/example_dynamic.json --steps 14 --observe Objective_s
 | `--steps N` | last time step (default 20) |
 | `--observe NODE@T=1\|0` | hard observation at one time step; repeatable |
 | `--nodes A B ...` | restrict the output and the plot to these nodes |
-| `--csv PATH` | write the probabilities to a CSV file instead of stdout |
+| `--format csv\|json\|yaml` | output format on stdout or in the file (default `csv`; `yaml` needs `pyyaml`) |
+| `-o PATH`, `--output PATH` | write the result to a file instead of stdout; without `--format` the extension decides (`.json`, `.yaml`, `.yml`, otherwise CSV) |
+| `--csv PATH` | write CSV to a file (same as `--format csv -o PATH`; cannot be combined with `--output` or another `--format`) |
 | `--plot PATH` | write a PNG plot (needs `matplotlib`) |
 | `--mermaid PATH`, `--drawio PATH` | write a structure diagram (`.mmd`/`.md`, `.drawio`) |
 | `--direction LR\|TB\|RL\|BT` | diagram flow direction (default `LR`) |
@@ -82,6 +84,48 @@ python -m tincast examples/example_dynamic.json --steps 14 --observe Objective_s
 
 The exit status is 0 on success and 2 on a model or evidence error (the message is printed to stderr).
 `python -m tincast --help` lists all options.
+
+### Structured output: JSON and YAML
+
+`--format json` and `--format yaml` print one document that machines and agents can parse, instead of CSV rows:
+
+```bash
+python -m tincast examples/example_dynamic.json --steps 2 --format yaml
+```
+
+```yaml
+kind: simulation
+times: [0, 1, 2]
+nodes: [Supply_open, Morale_high, Objective_secured, Air_support, Disrupt_supply]
+probabilities:
+  Supply_open: [0.3, 0.3, 0.3]
+  Morale_high: [0.60529986053, 0.60529986053, 0.60529986053]
+  Objective_secured: [0.522384937238, 0.522384937238, 0.522384937238]
+  Air_support: [0.0, 0.0, 1.0]
+  Disrupt_supply: [0.0, 0.0, 0.0]
+initial: {Supply_open: 0.3, Morale_high: 0.60529986053, Objective_secured: 0.522384937238, Air_support: 0.0, Disrupt_supply: 0.0}
+```
+
+| Key | Present in | Meaning |
+|---|---|---|
+| `kind` | always | `simulation` (forward run) or `posterior` (with `--observe`) |
+| `times` | always | time steps `0 .. steps` |
+| `nodes` | always | node names, in file order (events, then actions) |
+| `probabilities` | always | `{node: [P(true) at each time step]}`, rounded to 12 decimals |
+| `initial` | `simulation` | steady state before `t = 0` with every action off |
+| `evidence_likelihood` | `posterior` | `P(observations)` under the model |
+| `observations` | `posterior` | the evidence, as `{node, t, value}` entries |
+
+With evidence, `P(observations)` is in the document and is not also printed to stderr (that line is CSV-only).
+Write to a file with `-o`; the format follows the extension:
+
+```bash
+python -m tincast examples/example_dynamic.json --steps 14 --observe Objective_secured@12=1 -o result.json
+```
+
+The same data is available from Python: `Simulator(tin).run(10).to_dict()` and `Posterior.to_dict()` return the dictionary
+shown above (full precision unless `precision=` is given). Note that `--nodes` restricts posteriors and plots, but a forward
+simulation always reports every node.
 
 ## Model files: JSON and YAML
 

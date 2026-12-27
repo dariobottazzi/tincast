@@ -1604,9 +1604,49 @@ t,Overload,Outage
 \end{lstlisting}
 
 The first lines show the CSV header and rows; the evidence likelihood goes to standard error. Column order follows the
-order of the file, where events precede actions. Other options: \code{--nodes} to restrict the output, \code{--csv FILE}
-and \code{--plot FILE} to write results, and \code{--max-parents N} for the enumeration limit. The exit status is $0$ on
-success and $2$ on a model or evidence error.
+order of the file, where events precede actions. Other options: \code{--nodes} to restrict the output of posteriors and
+plots (a forward simulation always reports every node), \code{--csv FILE} and \code{--plot FILE} to write results, and
+\code{--max-parents N} for the enumeration limit. The exit status is $0$ on success and $2$ on a model or evidence error.
+
+\paragraph{JSON and YAML output.} For programs and agents, \code{--format json} and \code{--format yaml} print one
+structured document instead of CSV rows (YAML needs \code{pyyaml}). The same evidence run as above:
+
+\begin{lstlisting}[style=shell]
+$ python -m tincast incident.json --steps 6 --observe Outage@4=1 --nodes Overload Outage --format json
+{
+  "kind": "posterior",
+  "times": [0, 1, 2, 3, 4, 5, 6],
+  "nodes": ["Overload", "Outage"],
+  "probabilities": {
+    "Overload": [0.1, 0.1, 0.73, 0.977678571429, 0.73, 0.325, 0.325],
+    "Outage": [0.126, 0.126, 0.126, 0.6048, 1.0, 0.6048, 0.297]
+  },
+  "evidence_likelihood": 0.6048,
+  "observations": [
+    {"node": "Outage", "t": 4, "value": true}
+  ]
+}
+\end{lstlisting}
+\begin{lstlisting}[style=shell]
+$ python -m tincast incident.json --steps 6 --observe Outage@4=1 --nodes Overload Outage --format yaml
+kind: posterior
+times: [0, 1, 2, 3, 4, 5, 6]
+nodes: [Overload, Outage]
+probabilities:
+  Overload: [0.1, 0.1, 0.73, 0.977678571429, 0.73, 0.325, 0.325]
+  Outage: [0.126, 0.126, 0.126, 0.6048, 1.0, 0.6048, 0.297]
+evidence_likelihood: 0.6048
+observations:
+- {node: Outage, t: 4, value: true}
+\end{lstlisting}
+
+The document has the keys \code{kind} (\code{simulation} or \code{posterior}), \code{times}, \code{nodes} and
+\code{probabilities} (a list of $P(\text{true})$ per time step for every node, rounded to $12$ decimals). A simulation also
+has \code{initial}, the steady state before $t=0$; a posterior has \code{evidence\_likelihood} and \code{observations}, so
+the likelihood is part of the document and is not repeated on standard error. \code{-o FILE} (or \code{--output FILE})
+writes to a file and, without \code{--format}, picks the format from the extension \code{.json}, \code{.yaml},
+\code{.yml} (anything else is CSV); \code{--csv FILE} remains as a shortcut for CSV. From Python, the same dictionary is
+returned by \code{result.to\_dict()}.
 
 
 \subsection{Structure diagrams: Mermaid and draw.io}\label{sec:diagrams}
